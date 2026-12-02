@@ -168,6 +168,12 @@ class Conformance(Scan):
                 self.assertIn(expected, body)
         self.assertIn("o/app\t12 drift\topened https://github.com/o/app/issues/12", out)
 
+    def test_a_workflow_that_is_not_valid_yaml_drifts_and_the_scan_goes_on(self):
+        code, out, err, _ = self.scan("--dry-run", ci="on: [push\njobs: {\n  ci:\n    uses: AIRIA-Systems-GmbH/airia-ci/.github/workflows/reusable-python-gate.yml@main\n")
+        self.assertEqual(code, 1, err)
+        self.assertIn(".github/workflows/ci.yml is not valid YAML", out)
+        self.assertNotIn("error:", err)
+
     def test_a_planted_hand_rolled_job_is_the_only_drift_reported(self):
         ci = STANDARD_CI + "  rust:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: cargo test\n"
         code, out, _, _ = self.scan("--dry-run", ci=ci)
@@ -288,10 +294,6 @@ class Conformance(Scan):
         self.assertIn("1 of 1 consumers drift", r.summary.read_text())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class HandRolled(unittest.TestCase):
     """consumers.hand_rolled: which jobs of a repository's workflows run outside airia-ci."""
 
@@ -327,3 +329,15 @@ class HandRolled(unittest.TestCase):
         (reason,) = self.found({".github/workflows/ci.yml": ci}, "tumma72/CryptoStudio")
         self.assertIn("job `lint`", reason)
         self.assertEqual(len(self.found({".github/workflows/ci.yml": ci})), 2)
+
+    def test_a_workflow_that_is_not_valid_yaml_is_one_drift_line_not_a_crash(self):
+        files = {".github/workflows/bad.yml": "on: [push\njobs: {",
+                 ".github/workflows/ci.yml": "on: push\njobs:\n  b:\n    runs-on: x\n"}
+        self.assertEqual(self.found(files), [
+            ".github/workflows/bad.yml is not valid YAML",
+            ".github/workflows/ci.yml job `b` is hand-rolled: it calls no airia-ci workflow or action, so the "
+            "standard's gates do not run for it; call the shared one, or ask for an exclusion in pins.toml"])
+
+
+if __name__ == "__main__":
+    unittest.main()

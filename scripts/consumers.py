@@ -114,6 +114,19 @@ def ruleset(repo: str) -> dict | None:
     return json.loads(d.stdout)
 
 
+def invalid_workflows(repo: str) -> set[str]:
+    """Paths of the repo's workflows that are not valid YAML: one of them must not abort the scan."""
+    import yaml  # noqa: PLC0415 (the scan needs PyYAML, as `toolchain.run_blocks` does)
+
+    bad = set()
+    for path, text in workflows(repo).items():
+        try:
+            yaml.safe_load(text)
+        except yaml.YAMLError:
+            bad.add(path)
+    return bad
+
+
 def hand_rolled(repo: str) -> list[str]:
     """The jobs of the repo's pull_request/push workflows that do not call airia-ci.
 
@@ -124,8 +137,10 @@ def hand_rolled(repo: str) -> list[str]:
     import yaml  # noqa: PLC0415 (the scan needs PyYAML, as `toolchain.run_blocks` does)
 
     excluded = set(PINS["standard"]["hand-rolled-exclusions"])
-    found = []
+    found = [f"{path} is not valid YAML" for path in sorted(invalid_workflows(repo))]
     for path, text in sorted(workflows(repo).items()):
+        if path in invalid_workflows(repo):
+            continue
         doc = yaml.safe_load(text)
         if not isinstance(doc, dict):
             continue
@@ -154,7 +169,8 @@ def drift(repo: str) -> list[str]:
         root = Path(tmp)
         (root / ".github/workflows").mkdir(parents=True)
         for path, text in workflows(repo).items():
-            (root / path).write_text(text)
+            if path not in invalid_workflows(repo):  # `toolchain.run_blocks` parses what is written here
+                (root / path).write_text(text)
         files = {name: raw(repo, name) for name in ("pyproject.toml", "uv.lock", "ruff.toml", ".ruff.toml")}
         for name, text in files.items():
             if text is not None:
