@@ -174,6 +174,13 @@ class Conformance(Scan):
         self.assertIn(".github/workflows/ci.yml is not valid YAML", out)
         self.assertNotIn("error:", err)
 
+    def test_a_consumers_workflows_are_fetched_once_however_many_checks_read_them(self):
+        # pins(), hand_rolled(), invalid_workflows() and drift() all read them: one list call, one read per file.
+        _, _, _, r = self.scan("--dry-run")
+        fetches = [c["args"][1] for c in r.calls() if c["args"][0] == "api" and "/contents/.github/workflows" in c["args"][1]]
+        self.assertEqual(fetches, ["repos/o/app/contents/.github/workflows",
+                                   "repos/o/app/contents/.github/workflows/ci.yml"])
+
     def test_a_planted_hand_rolled_job_is_the_only_drift_reported(self):
         ci = STANDARD_CI + "  rust:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: cargo test\n"
         code, out, _, _ = self.scan("--dry-run", ci=ci)
