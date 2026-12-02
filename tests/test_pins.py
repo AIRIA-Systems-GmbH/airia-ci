@@ -134,6 +134,8 @@ class Standard(unittest.TestCase):
         self.assertEqual(standard["coverage-floor"], 90)
         self.assertEqual(standard["type-checkers"], ["pyright", "mypy-strict"])
         self.assertEqual(standard["mypy-strict-repositories"], ["AIRIA-Systems-GmbH/AIRIA-process"])
+        # airia-ci#186: CryptoStudio has no shared Rust workflow to call, until one is ruled.
+        self.assertEqual(standard["hand-rolled-exclusions"], ["tumma72/CryptoStudio#rust"])
 
     def test_the_allowed_pythons_are_minor_versions_in_order(self):
         allowed = self.pins["python"]["allowed"]

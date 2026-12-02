@@ -161,11 +161,19 @@ class Conformance(Scan):
                          "`coverage-floor: 85`, under the standard's 90",
                          "type-checker `ty` is not one the standard accepts",
                          "ty is configured or locked",
+                         "ci.yml job `lint` is hand-rolled",
                          "can be bypassed (RepositoryRole 5)",
                          "`ci / claude-review / claude-review` is not a required check"):
             with self.subTest(expected=expected):
                 self.assertIn(expected, body)
-        self.assertIn("o/app\t11 drift\topened https://github.com/o/app/issues/12", out)
+        self.assertIn("o/app\t12 drift\topened https://github.com/o/app/issues/12", out)
+
+    def test_a_planted_hand_rolled_job_is_the_only_drift_reported(self):
+        ci = STANDARD_CI + "  rust:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: cargo test\n"
+        code, out, _, _ = self.scan("--dry-run", ci=ci)
+        self.assertEqual(code, 1)
+        self.assertIn("o/app\t1 drift", out)
+        self.assertIn(".github/workflows/ci.yml job `rust` is hand-rolled", out)
 
     def test_a_narrowed_ruff_floor_drifts(self):
         # The root configuration, as the gate reads it: a ruff.toml wins over pyproject.toml.
@@ -282,3 +290,40 @@ class Conformance(Scan):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HandRolled(unittest.TestCase):
+    """consumers.hand_rolled: which jobs of a repository's workflows run outside airia-ci."""
+
+    GATE = "AIRIA-Systems-GmbH/airia-ci/.github/workflows/reusable-python-gate.yml@main"
+
+    def found(self, files, repo="o/app"):
+        with mock.patch.object(consumers, "workflows", return_value=files):
+            return consumers.hand_rolled(repo)
+
+    def test_jobs_that_call_airia_ci_and_workflows_nobody_triggers_are_conformant(self):
+        files = {
+            ".github/workflows/ci.yml": f"on: [push, pull_request]\njobs:\n  gate:\n    uses: {self.GATE}\n"
+                                        "  act:\n    runs-on: x\n    steps:\n"
+                                        "      - uses: AIRIA-Systems-GmbH/airia-ci/.github/actions/claude-cli@main\n",
+            ".github/workflows/rehearsal.yml": "on:\n  workflow_dispatch:\njobs:\n  db:\n    runs-on: x\n"
+                                               "    steps:\n      - run: psql\n",
+            ".github/workflows/nightly.yml": "on:\n  schedule:\n    - cron: '0 3 * * *'\njobs:\n  db:\n"
+                                             "    runs-on: x\n    steps:\n      - run: psql\n",
+            ".github/workflows/empty.yml": "",
+        }
+        self.assertEqual(self.found(files), [])
+
+    def test_a_job_calling_something_else_is_hand_rolled_in_every_trigger_form(self):
+        job = "jobs:\n  build:\n    uses: other/repo/.github/workflows/w.yml@main\n"
+        for on in ("on: push\n", "on: [push]\n", "on:\n  pull_request:\n", "on:\n  push:\n    branches: [main]\n"):
+            with self.subTest(on=on):
+                (reason,) = self.found({".github/workflows/w.yml": on + job})
+                self.assertIn(".github/workflows/w.yml job `build` is hand-rolled", reason)
+
+    def test_the_excluded_job_is_not_reported_but_its_siblings_and_namesakes_elsewhere_are(self):
+        ci = ("on:\n  pull_request:\njobs:\n  rust:\n    runs-on: x\n    steps:\n      - run: cargo test\n"
+              "  lint:\n    runs-on: x\n    steps:\n      - run: make lint\n")
+        (reason,) = self.found({".github/workflows/ci.yml": ci}, "tumma72/CryptoStudio")
+        self.assertIn("job `lint`", reason)
+        self.assertEqual(len(self.found({".github/workflows/ci.yml": ci})), 2)
