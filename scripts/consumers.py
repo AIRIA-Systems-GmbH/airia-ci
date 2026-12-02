@@ -18,7 +18,7 @@ ONE issue per consumer, titled "airia-ci standard drift", saying what drifts:
 it is opened, rewritten by every scan, and closed once nothing drifts. What
 counts: a pin on a `ci-vN` tag instead of `@main`; no workflow calling reusable-python-gate.yml;
 `<job> / gate` or the Claude review missing from the required checks; a
-bypass actor; a job of a pull_request/push workflow that calls no airia-ci
+bypass actor (none of the ruleset lines for a repository in pins.toml's `ruleset-exclusions`); a job of a pull_request/push workflow that calls no airia-ci
 workflow or action (a hand-rolled job, unless pins.toml excludes it); a coverage floor under the standard's, or `--no-cov`; a gate
 tool run unpinned or locked below its pin; a type checker the standard does
 not accept. `--dry-run` prints each issue instead of writing it. The scan
@@ -218,6 +218,8 @@ def drift(repo: str) -> list[str]:
                 found += [f"ruff floor: {p}" for p in toolchain.floor_problems(root, toolchain.ruff_floor())]
             except toolchain.Refused as exc:
                 found += [f"ruff floor not checked: {reason}" for reason in exc.args]
+    if repo in PINS["standard"]["ruleset-exclusions"]:
+        return found  # no ruleset line of any kind: see pins.toml
     rules = ruleset(repo)
     if rules is None:
         found.append(f"no {init.RULESET!r} ruleset: run `init.py protect`")

@@ -57,6 +57,11 @@ hand-rolled-exclusions = [
   "AIRIA-Systems-GmbH/AIRIA-DevTools#check",
   "AIRIA-Systems-GmbH/AIRIA-DevTools#publish",
 ]
+# Repositories the conformance scan does not check the ruleset of (no "no ruleset", bypass or
+# required-check line): Second-Memory-System takes hand-overs and doc lines straight to main by
+# design (Strategic Talk ruling, 2026-12-02). Its other drift is still reported. Any other repo
+# still needs the ruleset.
+ruleset-exclusions = ["AIRIA-Systems-GmbH/Second-Memory-System"]
 # The ruff floor, the `select` of templates/python/pyproject.toml, and the
 # `# noqa` baseline (2026-10-15). Until this day (UTC) a narrowed floor or a
 # risen suppression count is only a warning, so the release reaches callers
