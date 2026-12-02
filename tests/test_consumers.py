@@ -337,6 +337,16 @@ class HandRolled(unittest.TestCase):
         self.assertIn("job `lint`", reason)
         self.assertEqual(len(self.found({".github/workflows/ci.yml": ci})), 2)
 
+    def test_devtools_hand_rolled_release_jobs_are_excluded_but_its_other_jobs_are_not(self):
+        # The release workflow is a deliberate stopgap until airia-release deploys; a new job beside it is still drift.
+        release = ("on:\n  push:\n    tags: ['v*']\njobs:\n  check:\n    runs-on: x\n    steps:\n      - run: build\n"
+                   "  publish:\n    runs-on: x\n    steps:\n      - run: upload\n"
+                   "  notify:\n    runs-on: x\n    steps:\n      - run: tell\n")
+        files = {".github/workflows/release.yml": release}
+        (reason,) = self.found(files, "AIRIA-Systems-GmbH/AIRIA-DevTools")
+        self.assertIn("job `notify`", reason)
+        self.assertEqual(len(self.found(files, "o/app")), 3)
+
     def test_a_workflow_that_is_not_valid_yaml_is_one_drift_line_not_a_crash(self):
         files = {".github/workflows/bad.yml": "on: [push\njobs: {",
                  ".github/workflows/ci.yml": "on: push\njobs:\n  b:\n    runs-on: x\n"}

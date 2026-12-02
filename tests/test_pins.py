@@ -135,7 +135,10 @@ class Standard(unittest.TestCase):
         self.assertEqual(standard["type-checkers"], ["pyright", "mypy-strict"])
         self.assertEqual(standard["mypy-strict-repositories"], ["AIRIA-Systems-GmbH/AIRIA-process"])
         # airia-ci#186: CryptoStudio has no shared Rust workflow to call, until one is ruled.
-        self.assertEqual(standard["hand-rolled-exclusions"], ["tumma72/CryptoStudio#rust"])
+        self.assertEqual(standard["hand-rolled-exclusions"], [
+            "tumma72/CryptoStudio#rust",
+            "AIRIA-Systems-GmbH/AIRIA-DevTools#check",
+            "AIRIA-Systems-GmbH/AIRIA-DevTools#publish"])
 
     def test_the_release_cli_pin_is_exact_and_not_a_gate_tool(self):
         # airia-release is not a gate tool: adding it to [tools] would make the
