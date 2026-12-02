@@ -18,7 +18,8 @@ ONE issue per consumer, titled "airia-ci standard drift", saying what drifts:
 it is opened, rewritten by every scan, and closed once nothing drifts. What
 counts: a pin on a `ci-vN` tag instead of `@main`; no workflow calling reusable-python-gate.yml;
 `<job> / gate` or the Claude review missing from the required checks; a
-bypass actor; a coverage floor under the standard's, or `--no-cov`; a gate
+bypass actor; a job of a pull_request/push workflow that calls no airia-ci
+workflow or action (a hand-rolled job, unless pins.toml excludes it); a coverage floor under the standard's, or `--no-cov`; a gate
 tool run unpinned or locked below its pin; a type checker the standard does
 not accept. `--dry-run` prints each issue instead of writing it. The scan
 needs PyYAML (it parses the workflows) and a login that can read every
@@ -113,16 +114,63 @@ def ruleset(repo: str) -> dict | None:
     return json.loads(d.stdout)
 
 
+def invalid_workflows(repo: str) -> set[str]:
+    """Paths of the repo's workflows that are not valid YAML: one of them must not abort the scan."""
+    import yaml  # noqa: PLC0415 (the scan needs PyYAML, as `toolchain.run_blocks` does)
+
+    bad = set()
+    for path, text in workflows(repo).items():
+        try:
+            yaml.safe_load(text)
+        except yaml.YAMLError:
+            bad.add(path)
+    return bad
+
+
+def hand_rolled(repo: str) -> list[str]:
+    """The jobs of the repo's pull_request/push workflows that do not call airia-ci.
+
+    A job conforms when it has a job-level `uses:` of airia-ci (a reusable workflow) or a step that
+    uses one of its actions. Workflows with no pull_request or push trigger (workflow_dispatch,
+    schedule) are never read; the jobs the standard excludes (pins.toml) are skipped.
+    """
+    import yaml  # noqa: PLC0415 (the scan needs PyYAML, as `toolchain.run_blocks` does)
+
+    excluded = set(PINS["standard"]["hand-rolled-exclusions"])
+    found = [f"{path} is not valid YAML" for path in sorted(invalid_workflows(repo))]
+    for path, text in sorted(workflows(repo).items()):
+        if path in invalid_workflows(repo):
+            continue
+        doc = yaml.safe_load(text)
+        if not isinstance(doc, dict):
+            continue
+        on = doc.get("on", doc.get(True))  # YAML 1.1 reads a bare `on:` key as True
+        triggers = set(on) if isinstance(on, (dict, list)) else {on}
+        jobs = doc.get("jobs")
+        if not triggers & {"pull_request", "push"} or not isinstance(jobs, dict):
+            continue
+        for job, body in jobs.items():
+            body = body if isinstance(body, dict) else {}
+            called = [body.get("uses")] + [s.get("uses") for s in body.get("steps") or [] if isinstance(s, dict)]
+            if f"{repo}#{job}" in excluded or any(isinstance(u, str) and u.startswith(HARNESS + "/") for u in called):
+                continue
+            found.append(f"{path} job `{job}` is hand-rolled: it calls no airia-ci workflow or action, so the "
+                         "standard's gates do not run for it; call the shared one, or ask for an exclusion in pins.toml")
+    return found
+
+
 def drift(repo: str) -> list[str]:
     """What in this consumer falls short of the standard; empty when nothing does."""
     found = sorted({f"{path} calls airia-ci at `{ref}`, not `@{CURRENT}`"
                     for path, _, ref in pins(repo) if ref != CURRENT})
+    found += hand_rolled(repo)
     floor = PINS["standard"]["coverage-floor"]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / ".github/workflows").mkdir(parents=True)
         for path, text in workflows(repo).items():
-            (root / path).write_text(text)
+            if path not in invalid_workflows(repo):  # `toolchain.run_blocks` parses what is written here
+                (root / path).write_text(text)
         files = {name: raw(repo, name) for name in ("pyproject.toml", "uv.lock", "ruff.toml", ".ruff.toml")}
         for name, text in files.items():
             if text is not None:

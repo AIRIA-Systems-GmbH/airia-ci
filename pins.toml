@@ -48,6 +48,9 @@ coverage-floor = 90
 type-checkers = ["pyright", "mypy-strict"]
 # mypy --strict is accepted only where it was already the gate (2026-10-14).
 mypy-strict-repositories = ["AIRIA-Systems-GmbH/AIRIA-process"]
+# Jobs the conformance scan does not report as hand-rolled (`owner/repo#job-id`): each needs a
+# reason. CryptoStudio's `rust` has no shared Rust workflow to call (airia-ci#186).
+hand-rolled-exclusions = ["tumma72/CryptoStudio#rust"]
 # The ruff floor, the `select` of templates/python/pyproject.toml, and the
 # `# noqa` baseline (2026-10-15). Until this day (UTC) a narrowed floor or a
 # risen suppression count is only a warning, so the release reaches callers
