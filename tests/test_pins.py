@@ -140,6 +140,10 @@ class Standard(unittest.TestCase):
             "AIRIA-Systems-GmbH/AIRIA-DevTools#check",
             "AIRIA-Systems-GmbH/AIRIA-DevTools#publish"])
 
+    def test_only_second_memory_system_skips_the_ruleset_check(self):
+        # Strategic Talk, 2026-12-02: hand-overs and doc lines go straight to main there, by design.
+        self.assertEqual(self.pins["standard"]["ruleset-exclusions"], ["AIRIA-Systems-GmbH/Second-Memory-System"])
+
     def test_the_release_cli_pin_is_exact_and_not_a_gate_tool(self):
         # airia-release is not a gate tool: adding it to [tools] would make the
         # toolchain install it in every caller. The release workflow's default

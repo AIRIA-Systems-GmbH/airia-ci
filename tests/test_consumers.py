@@ -205,6 +205,23 @@ class Conformance(Scan):
         self.assertIn("o/app\t1 drift", out)
         self.assertIn(".github/workflows/ci.yml job `rust` is hand-rolled", out)
 
+    def test_a_repository_without_a_ruleset_drifts_unless_pins_toml_excludes_it(self):
+        code, out, _, _ = self.scan("--dry-run", ruleset=None)
+        self.assertEqual(code, 1)
+        self.assertIn("no 'Restrict Direct Merge on Main' ruleset: run `init.py protect`", out)
+
+    def test_an_excluded_repository_reports_no_ruleset_line_but_its_other_drift(self):
+        # Second-Memory-System goes to main by design; its hand-rolled job is still the project's to fix.
+        ci = STANDARD_CI + "  rust:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: cargo test\n"
+        standard = {**consumers.PINS["standard"], "ruleset-exclusions": ["o/app"]}
+        with mock.patch.dict(consumers.PINS, {"standard": standard}):
+            code, out, _, r = self.scan("--dry-run", ci=ci, ruleset=None)
+        self.assertEqual(code, 1)
+        self.assertIn("o/app\t1 drift", out)
+        self.assertIn("job `rust` is hand-rolled", out)
+        self.assertNotIn("ruleset", out)
+        self.assertEqual([c for c in r.calls() if "rulesets" in c["args"][1]], [])
+
     def test_a_narrowed_ruff_floor_drifts(self):
         # The root configuration, as the gate reads it: a ruff.toml wins over pyproject.toml.
         code, out, _, r = self.scan(ruff="[lint]\nselect = ['E', 'F']\n[lint.per-file-ignores]\n'src/*' = ['F401']\n")
