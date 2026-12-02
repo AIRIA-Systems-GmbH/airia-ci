@@ -95,16 +95,21 @@ RULESET = {"name": "Restrict Direct Merge on Main", "bypass_actors": [], "rules"
         {"context": "ci / gate"}, {"context": "ci / claude-review / claude-review"}]}}]}
 
 
-def consumer(ci=STANDARD_CI, pyproject=PYPROJECT, lock=LOCK, ruleset=RULESET, issues=(), extra=(), ruff=None):
-    """The fake `gh` of one consumer, o/app; None for a file it does not have."""
+def consumer(ci=STANDARD_CI, pyproject=PYPROJECT, lock=LOCK, ruleset=RULESET, issues=(), extra=(), ruff=None, disabled=None):
+    """The fake `gh` of one consumer, o/app; None for a file it does not have.
+
+    `disabled` is {name: text} of extra files in .github/workflows (listed, and readable if asked for)."""
+    disabled = disabled or {}
     def file(path, text):
         return [f"o/app/contents/{path} ", {"exit": 1, "stderr": "gh: Not Found (HTTP 404)"} if text is None
                 else {"text": text}]
     return [
         *extra,
         ["repo list o", {"json": [{"nameWithOwner": "o/app"}]}],
-        ["o/app/contents/.github/workflows --jq", {"json": [{"path": ".github/workflows/ci.yml"}]}],
+        ["o/app/contents/.github/workflows --jq",
+         {"json": [{"path": ".github/workflows/ci.yml"}, *({"path": f".github/workflows/{n}"} for n in disabled)]}],
         file(".github/workflows/ci.yml", ci),
+        *(file(f".github/workflows/{n}", text) for n, text in disabled.items()),
         file("pyproject.toml", pyproject),
         file("uv.lock", lock),
         file("ruff.toml", ruff),
@@ -173,6 +178,18 @@ class Conformance(Scan):
         self.assertEqual(code, 1, err)
         self.assertIn(".github/workflows/ci.yml is not valid YAML", out)
         self.assertNotIn("error:", err)
+
+    def test_a_file_github_does_not_run_is_not_scanned(self):
+        # `x.yml.disabled` is switched off: its hand-rolled job and its broken YAML are not the consumer's drift.
+        code, out, err, r = self.scan("--dry-run", disabled={
+            "x.yml.disabled": "on: push\njobs:\n  build:\n    runs-on: x\n    steps:\n      - run: make\n",
+            "y.yml.disabled": "on: [push\njobs: {\n"})
+        self.assertEqual(code, 0, err)
+        self.assertIn("o/app\t0 drift", out)
+        self.assertNotIn("hand-rolled", out)
+        self.assertNotIn("not valid YAML", out)
+        fetched = [c["args"][1] for c in r.calls() if "/contents/.github/workflows/" in c["args"][1]]
+        self.assertEqual(fetched, ["repos/o/app/contents/.github/workflows/ci.yml"])
 
     def test_a_consumers_workflows_are_fetched_once_however_many_checks_read_them(self):
         # pins(), hand_rolled(), invalid_workflows() and drift() all read them: one list call, one read per file.

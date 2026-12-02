@@ -73,12 +73,14 @@ def repositories(owner: str) -> list[str]:
 
 @functools.cache
 def workflows(repo: str) -> dict[str, str]:
-    """{path: text} of every workflow file the repository has."""
+    """{path: text} of every workflow file the repository has: GitHub runs only `*.yml` and `*.yaml`."""
     p = gh("api", f"repos/{repo}/contents/.github/workflows", "--jq", ".[].path")
     if p.returncode:  # no .github/workflows (or an empty repository)
         return {}
     found = {}
     for path in p.stdout.split():
+        if not path.endswith((".yml", ".yaml")):  # e.g. `x.yml.disabled`: switched off, GitHub never runs it
+            continue
         f = gh("api", f"repos/{repo}/contents/{path}", "-H", "Accept: application/vnd.github.raw")
         if f.returncode:
             raise RuntimeError(f"cannot read {repo}/{path}: {f.stderr.strip()}")
