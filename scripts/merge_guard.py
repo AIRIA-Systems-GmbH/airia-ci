@@ -74,8 +74,9 @@ def flat(pages: list) -> list:
     return [x for page in pages for x in page]
 
 
-def check_rules(repo: str, pr: int) -> tuple[list[str], str, set[int]]:
-    """Every reason the PR is refused, the head it was judged on, and the finding comments rule e accepted."""
+def check_rules(repo: str, pr: int) -> tuple[list[str], str, set[int], set[str]]:
+    """Every reason the PR is refused, the head it was judged on, the finding comments rule e accepted and the
+    finding ids the latest review lists."""
     reasons: list[str] = []
     info = gh_json(f"repos/{repo}/pulls/{pr}")[0]
     head = info["head"]["sha"]
@@ -84,13 +85,13 @@ def check_rules(repo: str, pr: int) -> tuple[list[str], str, set[int]]:
     reviews = [r for r in flat(gh_json(f"repos/{repo}/pulls/{pr}/reviews"))
                if is_bot(r.get("user")) and REVIEW.match(r.get("body") or "")]
     if not reviews:
-        return reasons + ["c: the bot has not reviewed this PR"], head, set()
+        return reasons + ["c: the bot has not reviewed this PR"], head, set(), set()
     latest = max(reviews, key=lambda r: when(r["submitted_at"]))
     reviewed = REVIEW.match(latest["body"]).group(1)
     if not head.startswith(reviewed):
         reasons.append(f"c: the latest review is of {reviewed}, the head is {head[:7]}")
-    found, accepted = rules_d_e(repo, pr, latest)
-    return reasons + found, head, accepted
+    found, accepted, listed_ids = rules_d_e(repo, pr, latest)
+    return reasons + found, head, accepted, listed_ids
 
 
 def rule_a(info: dict) -> list[str]:
@@ -115,13 +116,13 @@ def rule_b(repo: str, head: str) -> list[str]:
     return reasons
 
 
-def rules_d_e(repo: str, pr: int, review: dict) -> tuple[list[str], set[int]]:
+def rules_d_e(repo: str, pr: int, review: dict) -> tuple[list[str], set[int], set[str]]:
     run = RUN.search(review["body"])
     issue_comments = flat(gh_json(f"repos/{repo}/issues/{pr}/comments"))
     summary = next((c for c in issue_comments if is_bot(c.get("user")) and run and f"/actions/runs/{run.group(1)})" in c["body"]
                     and "Automatic review by" in c["body"]), None)
     if summary is None:
-        return ["d: the latest review has no summary comment to read its findings from"], set()
+        return ["d: the latest review has no summary comment to read its findings from"], set(), set()
     posted = when(review["submitted_at"])
     listed = [(m.group(1), m.group(2).lower(), m.group(3)) for m in LISTED.finditer(summary["body"])]
     reasons = [f"d: the latest review lists {fid} ({sev}); a reply is not enough, the next review must drop it"
@@ -136,7 +137,7 @@ def rules_d_e(repo: str, pr: int, review: dict) -> tuple[list[str], set[int]]:
             reasons.append(f"e: {fid} ({sev}) has no reply from a person after the latest review ({review['submitted_at']})")
         elif root is not None:
             accepted.add(root)
-    return reasons, accepted
+    return reasons, accepted, {fid for fid, _, _ in listed}
 
 
 def answered(fid: str, rest: str, comments: list, issue_comments: list, posted: datetime) -> tuple[bool, int | None]:
@@ -151,7 +152,7 @@ def answered(fid: str, rest: str, comments: list, issue_comments: list, posted: 
     return any(when(c["created_at"]) > posted for c in by_person + named), root
 
 
-def resolve_answered(repo: str, pr: int, accepted: set[int]) -> list[str]:
+def resolve_answered(repo: str, pr: int, accepted: set[int], listed_ids: set[str]) -> list[str]:
     """Resolve the unresolved bot-finding threads that are answered; the ids of the threads resolved.
 
     The ruleset requires resolved threads, and an answered finding's thread stays open until someone resolves it.
@@ -168,7 +169,11 @@ def resolve_answered(repo: str, pr: int, accepted: set[int]) -> list[str]:
             first, *replies = t["comments"]["nodes"]
             if t["isResolved"] or first["author"]["__typename"] != "Bot" or not MARKER.search(first["body"] or ""):
                 continue
-            if first["databaseId"] not in accepted and not any(c["author"]["__typename"] != "Bot" for c in replies):
+            # Dropped by the latest review: its id is not among the ones the review lists (a listed id with another
+            # comment is a different finding, or an old one the review re-raised) and a person replied.
+            fid = MARKER.search(first["body"]).group(1)
+            dropped = fid not in listed_ids and any(c["author"]["__typename"] != "Bot" for c in replies)
+            if first["databaseId"] not in accepted and not dropped:
                 continue
             gh_run("graphql", "-f", f"query={RESOLVE}", "-F", f"thread={t['id']}")
             resolved.append(t["id"])
@@ -193,14 +198,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--method", default="squash", choices=("squash", "merge", "rebase"))
     args = ap.parse_args(argv)
     try:
-        reasons, head, accepted = check_rules(args.repo, args.pr)
+        reasons, head, accepted, listed_ids = check_rules(args.repo, args.pr)
         if reasons:
             for r in reasons:
                 print(f"refused: {r}")
             return 1
         print(f"ok: {args.repo}#{args.pr} passes every rule on {head[:7]}")
         if args.merge:
-            resolved = resolve_answered(args.repo, args.pr, accepted)
+            resolved = resolve_answered(args.repo, args.pr, accepted, listed_ids)
             for thread in resolved:
                 print(f"resolved the answered finding thread {thread}")
             try:

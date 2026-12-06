@@ -309,6 +309,11 @@ class MergeGuard(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual([next(a for a in m if a.startswith("thread=")) for m in self.mutations()], ["thread=T-answered"])
 
+    def test_a_dropped_thread_whose_id_the_latest_review_lists_again_is_left_open(self):
+        # Marker id F1 is listed by the latest review of #240 (a different comment): this thread is not shown to be dropped.
+        code, _, _ = self.run_guard(opened("smem240"), "--merge", threads=[thread_page(thread("T-same-id", 99, replies=("User",)))])
+        self.assertEqual((code, self.mutations()), (0, []))
+
     def test_nothing_is_resolved_when_a_rule_refuses_or_when_not_merging(self):
         d = opened("smem240")
         d["comments"] = [c for c in d["comments"] if c["user"]["type"] == "Bot"]
