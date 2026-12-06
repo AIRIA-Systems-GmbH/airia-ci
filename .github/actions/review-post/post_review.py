@@ -54,6 +54,9 @@ from claude_limit import TOKEN_OK, hit_limit, last_result, limit_notice, limit_r
 
 FOOTER_START = "_Automatic review by `claude-code-review.yml`"
 SEVERITIES = ("blocker", "major", "minor", "nit")
+# A review that lists one of these fails its check, so the required "Claude Review" check is red on that head
+# until a later review drops the finding (scripts/merge_guard.py holds the merge to the same rule).
+BLOCKING = ("blocker", "major")
 ID = re.compile(r"[A-Za-z0-9._-]{1,40}")
 BLOCK = re.compile(r"^```airia-findings[ \t]*\n(.*?)\n```[ \t]*$", re.DOTALL | re.MULTILINE)
 MARKER = re.compile(r"<!-- airia-finding run=\d+ id=(\S+) file=(\S+) -->")
@@ -402,6 +405,11 @@ def main() -> int:
         if problems:
             raise ReviewError("the review was posted, but its findings block broke the schema: "
                               + "; ".join(why for why, _ in problems), title="Review posted with a malformed findings block")
+        blocking = [f"{f['id']} ({f['severity']})" for f in findings if f["severity"] in BLOCKING]
+        if blocking:
+            raise ReviewError("the review was posted, and it lists " + ", ".join(blocking)
+                              + ": the check stays red until a later review no longer lists a blocker or major finding",
+                              title="Review lists a blocking finding")
     except ReviewError as exc:
         print(f"::error title={exc.title}::{exc}")
         return 1

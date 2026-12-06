@@ -94,6 +94,8 @@ It does not apply rulesets; whoever owns the rulesets does, and then updates the
 
 The wider baseline is **paused until the AIRIA-DevTools wheel ships** (Andrea's freeze, 2026-11-19): one aggregate check from the shared workflow, the framework's 13 checks reconciled, and the pull-request and signature rules on AIRIA-PnP, Second-Memory-System and tumma72/second_memory. `exceptions.toml` is the record of what has been decided until then.
 
+`scripts/merge_guard.py --repo OWNER/NAME --pr N [--merge]` is the stricter rule a merge goes through (HOWTO.md, "Merge only through the guard"); `templates/hooks/` is the pre-push local gate ("Run the gate before you push").
+
 `scripts/findings.py --repo OWNER/NAME --pr N` lists the review findings nobody has answered: a Bot's PR review comment with the `airia-finding` marker, no reply to it and its thread not resolved (a person's comment that quotes the marker is ignored). It prints each as id, file and link, and exits 1 if any is left, 0 if none, 2 if a lookup failed. It runs no model; it is the check behind "every bot finding has a reply" (#73). The *Review cap reached* comment lists the same findings (or says there are none), by a copy of the rule in the workflow's jq; a test holds the two to the same ids. The review itself may read the PR's earlier finding comments and their replies with `gh api repos/<repo>/pulls/<n>/comments`, the one `gh api` call its settings allow, and only when it runs on a `pull_request` event. [CLAUDE.md](CLAUDE.md) has the commands.
 
 ## Licence

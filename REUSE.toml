@@ -25,3 +25,9 @@ SPDX-License-Identifier = "Apache-2.0"
 path = "rulesets/baseline.json"
 SPDX-FileCopyrightText = "2026 AIRIA Systems GmbH"
 SPDX-License-Identifier = "Apache-2.0"
+
+# GitHub API responses recorded from real pull requests, trimmed; JSON cannot carry a comment header.
+[[annotations]]
+path = "tests/fixtures/*.json"
+SPDX-FileCopyrightText = "2026 AIRIA Systems GmbH"
+SPDX-License-Identifier = "Apache-2.0"

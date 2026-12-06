@@ -23,10 +23,10 @@ aggregate_check = ""
 
 [repos."AIRIA-Systems-GmbH/AIRIA-process"]
 rulesets = [24500238]
-required_checks = ["lint", "tests"]
+required_checks = ["Claude Review / claude-review", "daemon-tests", "lint", "tests"]
 [[repos."AIRIA-Systems-GmbH/AIRIA-process".exceptions]]
 kind = "required_checks"
-reason = "No aggregate check from the shared airia-ci workflow exists yet; the repository requires its own jobs."
+reason = "No aggregate check from the shared airia-ci workflow exists yet; the repository requires its own jobs. Andrea 2026-12-06: merges need the bot review: the Claude Review check is required too."
 [[repos."AIRIA-Systems-GmbH/AIRIA-process".exceptions]]
 kind = "ref_include"
 include = ["refs/heads/main"]
@@ -44,6 +44,7 @@ required_checks = [
   "AIRIA Persistence — whole-package coverage",
   "AIRIA Server — live engine lane",
   "Architecture Law",
+  "Claude Review / claude-review",
   "Lint + Type",
   "Unit Tests",
   "check-legacy-docs",
@@ -51,7 +52,7 @@ required_checks = [
 ]
 [[repos."AIRIA-Systems-GmbH/AIRIA-framework".exceptions]]
 kind = "required_checks"
-reason = "No aggregate check from the shared airia-ci workflow exists yet; the repository requires its own 13 jobs."
+reason = "No aggregate check from the shared airia-ci workflow exists yet; the repository requires its own 13 jobs and the Claude Review. Andrea 2026-12-06: merges need the bot review."
 [[repos."AIRIA-Systems-GmbH/AIRIA-framework".exceptions]]
 kind = "ref_include"
 include = ["refs/heads/main"]
@@ -63,10 +64,10 @@ reason = "Release tags (refs/tags/*/v*) are created by the release identity only
 
 [repos."AIRIA-Systems-GmbH/AIRIA-DevTools"]
 rulesets = [24500235]
-required_checks = ["Pyright", "Pytest", "Ruff check", "Ruff format"]
+required_checks = ["AIRIA Agile plugin", "Claude Review / claude-review", "Pyright", "Pytest", "Ruff check", "Ruff format"]
 [[repos."AIRIA-Systems-GmbH/AIRIA-DevTools".exceptions]]
 kind = "required_checks"
-reason = "No aggregate check from the shared airia-ci workflow exists yet; the repository requires its own jobs."
+reason = "No aggregate check from the shared airia-ci workflow exists yet; the repository requires its own jobs. Andrea 2026-12-06: merges need the bot review: the Claude Review check is required too."
 [[repos."AIRIA-Systems-GmbH/AIRIA-DevTools".exceptions]]
 kind = "ref_include"
 include = ["refs/heads/main"]
@@ -130,6 +131,10 @@ reason = "Since 2026-11-05, 2635 of 2670 commits on main came without a PR (hand
 kind = "omit_rule"
 rule = "required_signatures"
 reason = "Same writers as the missing PR rule (direct handover, Strategic Talk and dispatch config commits); goes with it when they move to PRs."
+[[repos."AIRIA-Systems-GmbH/Second-Memory-System".exceptions]]
+kind = "addition"
+ruleset = 28886371
+reason = "Andrea 2026-12-06: merges need the bot review. \"Merge requires gates, Claude review and resolved threads\" takes a pull request with thread resolution and requires Shell syntax, ci / gate and ci / claude-review / claude-review on the default branch. It adds to the baseline and weakens nothing; the baseline's omitted pull_request rule stays for the direct handover writers, and this ruleset is what puts the PR path behind the gates."
 
 [repos."tumma72/Portfolio-Dashboard"]
 rulesets = [24500247]
@@ -163,3 +168,4 @@ reason = "Since 2026-11-05, 461 of 494 commits on main came without a PR (handov
 kind = "omit_rule"
 rule = "required_signatures"
 reason = "Same writers as the missing PR rule (direct handover, Strategic Talk and dispatch config commits); goes with it when they move to PRs."
+

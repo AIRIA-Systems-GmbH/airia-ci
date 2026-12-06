@@ -429,6 +429,36 @@ Inputs of `reusable-claude-respond.yml` worth knowing:
 - `postgres-image` and `qdrant-image`: start a service container; their addresses are `CI_POSTGRES_DSN` and `CI_QDRANT_URL`. `job-env` maps them onto your own names, e.g. `AIRIA_DATA_POSTGRES_DSN=$CI_POSTGRES_DSN`.
 - `extra-prompt`: repository-specific sentences for the system prompt, with no single quotes.
 
+## Run the gate before you push
+
+A PR that never ran the full suite locally costs a CI round per mistake. For a repository with its own workflows (the Python gate repositories have `ci-local.sh`, see the quick start), the pre-push hook makes the local run mechanical:
+
+1. **Declare** the commands in `.airia-ci/local-gate.toml` and commit it:
+
+   ```toml
+   fast = "ruff check ."                          # seconds; runs on every push
+   full = ["make lint", "make test-all"]          # what CI runs; one command or a list of steps
+   ```
+
+   For a Python gate repository, `full = "bash <(gh api repos/AIRIA-Systems-GmbH/airia-ci/contents/templates/python/ci-local.sh -H 'Accept: application/vnd.github.raw')"` is the whole declaration.
+2. **Install** once per clone (every worktree of it shares the hook; re-run to update):
+
+   ```
+   bash <(gh api repos/AIRIA-Systems-GmbH/airia-ci/contents/templates/hooks/install.sh -H 'Accept: application/vnd.github.raw')
+   ```
+
+   It fetches `pre-push` and `ci-local-gate` from `main` into the clone's git directory and sets `core.hooksPath`. It refuses when `core.hooksPath` already points elsewhere, since that directory's hooks would stop running: call the installed `pre-push` from there instead.
+3. **Run the full gate on the commit you push**, with a clean working tree: `python3 "$(git rev-parse --git-common-dir)/airia-ci-hooks/ci-local-gate"`. It runs each `full` step in order, times it, stops at the first failure, and on success writes a stamp at `$(git rev-parse --git-common-dir)/ci-local/<tree-sha>`. It refuses to run over uncommitted or untracked files: a pass over files the commit does not hold says nothing about the push.
+4. **Push.** The hook runs `fast`, then refuses the push unless every pushed commit's tree has a stamp. The stamp is the tree's, so an amend or reword keeps it and any file change needs the gate again. A repository without `.airia-ci/local-gate.toml` is not gated.
+
+`CI_LOCAL_SKIP=1 git push` skips both, for a human with a reason. **Agents never set it**: the red CI rounds it saves are exactly the ones this hook exists to prevent.
+
+## Merge only through the guard
+
+`python3 scripts/merge_guard.py --repo OWNER/NAME --pr N` from an airia-ci checkout exits 0 only when the PR is open, not a draft and mergeable; every check run and status on the head is green (none pending) including a `claude-review` check; the bot's latest review is of the head; that review lists no blocker or major finding (a reply does not answer one: the next review has to drop it); and every other finding it lists has a reply from a person, or an issue comment naming its id, posted **after** that review (a reply that predates a re-raise does not count, and a resolved thread is not a reply). Otherwise it prints every reason and exits 1 (2: a lookup failed). `--merge [--method squash]` merges, pinned to the head it checked, only after all of that holds. Agents merge through it, and read the review it checked first: the guard sees that a reply exists, not whether the reply is true.
+
+The review job itself fails its check when the final review lists a blocker or major finding, so the required *Claude Review* check is red on that head until a later review drops it (airia-ci#191 announces the change).
+
 ## Get another review
 
 The automatic review runs once per head commit. A push after it is reviewed again when its gates finish, so up to the cap below the required review check is never green on code no review saw (airia-ci#60). That re-review reads the earlier one and reports only what is new or still open, because a reviewer that re-rolls every push from scratch turns a PR into an endless back-and-forth. For a question in between, comment `@claude`.

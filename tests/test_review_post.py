@@ -33,7 +33,7 @@ FOOTER = "_Automatic review by `claude-code-review.yml`"
 HEAD = "c" * 40
 
 
-def finding(fid="F1", file="src/a.py", line=12, severity="major", text="`x` is unchecked.", carried=False):
+def finding(fid="F1", file="src/a.py", line=12, severity="minor", text="`x` is unchecked.", carried=False):
     f = {"id": fid, "file": file, "severity": severity, "text": text, "carried": carried}
     if line is not None:
         f["line"] = line
@@ -104,12 +104,12 @@ class TheStep(unittest.TestCase):
         self.assertIn(f"commit_id={HEAD}", args1)
         self.assertIn("path=src/b.py", args2)
         (body1,) = files1.values()
-        self.assertIn("**major** · F1", body1)
+        self.assertIn("**minor** · F1", body1)
         self.assertIn("`x` is unchecked.", body1)
         (body2,) = files2.values()
         self.assertIn("**minor** · F2", body2)
         (summary,) = summaries
-        self.assertIn("- **F1** (major) `src/a.py:12` — [comment](https://github.com/o/r/pull/9#discussion_r1)", summary)
+        self.assertIn("- **F1** (minor) `src/a.py:12` — [comment](https://github.com/o/r/pull/9#discussion_r1)", summary)
         self.assertIn("- **F2** (minor) `src/b.py:3`", summary)
         self.assertNotIn("airia-findings", summary, "the machine-readable block is not part of the summary")
 
@@ -274,7 +274,7 @@ class TheStep(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(len(comments), 2, "both attempts failed, and no issue comment follows")
         (summary,) = summaries
-        self.assertIn("- **F1** (major) `src/a.py:12` (not in the diff: answer in a PR comment that quotes its id)", summary)
+        self.assertIn("- **F1** (minor) `src/a.py:12` (not in the diff: answer in a PR comment that quotes its id)", summary)
         self.assertIn("  > No test covers it.\n  > Second line.", summary)
         self.assertNotIn("[comment](", summary)
 
@@ -288,6 +288,19 @@ class TheStep(unittest.TestCase):
         p, _, _ = self.post(execution(message([])), rules=[[SUMMARY, {"exit": 1, "stderr": "HTTP 403"}]])
         self.assertEqual(p.returncode, 1)
         self.assertIn("::error title=No review posted::gh pr comment failed: HTTP 403", p.stdout)
+
+    def test_a_blocker_or_major_finding_fails_the_check_after_the_review_is_posted(self):
+        # The required "Claude Review" check is red on a head whose review lists one, so a merge cannot pass it.
+        for severity in ("blocker", "major"):
+            p, summaries, comments = self.post(execution(message([finding("F1", severity=severity), finding("F2", severity="nit")])))
+            self.assertEqual(p.returncode, 1, severity)
+            self.assertEqual((len(summaries), len(comments)), (1, 2), "the review is posted in full first")
+            self.assertIn(f"::error title=Review lists a blocking finding::the review was posted, and it lists F1 ({severity})", p.stdout)
+            self.assertNotIn("F2 (", p.stdout)
+
+    def test_minor_and_nit_findings_leave_the_check_green(self):
+        p, _, _ = self.post(execution(message([finding("F1", severity="minor"), finding("F2", severity="nit")])))
+        self.assertEqual(p.returncode, 0, p.stderr)
 
     def test_an_empty_findings_list_posts_the_summary_only(self):
         p, summaries, comments = self.post(execution(message([], summary="Nothing blocking.")))
@@ -398,15 +411,15 @@ class TheStep(unittest.TestCase):
         (args, _), = comments
         self.assertIn("path=src/c.py", args, "only the new finding F2 is posted")
         (summary,) = summaries
-        self.assertIn("- **F1** (major) `src/a.py:12` (still open from an earlier review) — "
+        self.assertIn("- **F1** (minor) `src/a.py:12` (still open from an earlier review) — "
                       "[comment](https://github.com/o/r/pull/9#discussion_r9)", summary)
-        self.assertIn("- **F2** (major) `src/c.py:5` — [comment]", summary)
+        self.assertIn("- **F2** (minor) `src/c.py:5` — [comment]", summary)
 
     @staticmethod
     def earlier(fid="F1", file="src/a.py", login="github-actions[bot]", kind="Bot"):
         marker = pr_mod.comment_body(finding(fid, file), "41").splitlines()[-1]
         return {"html_url": "https://github.com/o/r/pull/9#discussion_r9", "user": {"login": login, "type": kind},
-                "body": f"**major** · {fid}\n\nOld text.\n\n{marker}\n"}
+                "body": f"**minor** · {fid}\n\nOld text.\n\n{marker}\n"}
 
     def test_a_carried_finding_on_another_file_than_its_marker_is_posted_as_new_and_noted(self):
         # The old F1's comment is about other code: linking it would hide the new problem.

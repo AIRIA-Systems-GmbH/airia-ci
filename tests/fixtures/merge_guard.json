@@ -1,0 +1,743 @@
+{
+ "pr1086": {
+  "pr": {
+   "state": "closed",
+   "draft": false,
+   "merged": true,
+   "mergeable": null,
+   "mergeable_state": "unknown",
+   "head": {
+    "sha": "3a97edd1ce51307673494ba99333d339acd6aa8c"
+   }
+  },
+  "reviews": [
+   {
+    "id": 6211183108,
+    "state": "COMMENTED",
+    "commit_id": "8fc46a95bc2b34253def009f5940bc3bbeb69726",
+    "submitted_at": "2026-12-06T14:22:17Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": ""
+   },
+   {
+    "id": 6211183222,
+    "state": "COMMENTED",
+    "commit_id": "8fc46a95bc2b34253def009f5940bc3bbeb69726",
+    "submitted_at": "2026-12-06T14:22:18Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": ""
+   },
+   {
+    "id": 6211183367,
+    "state": "COMMENTED",
+    "commit_id": "8fc46a95bc2b34253def009f5940bc3bbeb69726",
+    "submitted_at": "2026-12-06T14:22:20Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": ""
+   },
+   {
+    "id": 6211183461,
+    "state": "COMMENTED",
+    "commit_id": "8fc46a95bc2b34253def009f5940bc3bbeb69726",
+    "submitted_at": "2026-12-06T14:22:21Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "Automatic review of `8fc46a9`: 3 findings (F1, F2, F3), each its own comment. The full review is the summary comment of [this run](https://github.com/AIRIA-Systems-GmbH/AIRIA-process/actions/runs/47659321535)."
+   },
+   {
+    "id": 6211191946,
+    "state": "COMMENTED",
+    "commit_id": "3a97edd1ce51307673494ba99333d339acd6aa8c",
+    "submitted_at": "2026-12-06T14:24:29Z",
+    "user": {
+     "login": "tumma72",
+     "type": "User"
+    },
+    "body": ""
+   },
+   {
+    "id": 6211192025,
+    "state": "COMMENTED",
+    "commit_id": "3a97edd1ce51307673494ba99333d339acd6aa8c",
+    "submitted_at": "2026-12-06T14:24:30Z",
+    "user": {
+     "login": "tumma72",
+     "type": "User"
+    },
+    "body": ""
+   },
+   {
+    "id": 6211192093,
+    "state": "COMMENTED",
+    "commit_id": "3a97edd1ce51307673494ba99333d339acd6aa8c",
+    "submitted_at": "2026-12-06T14:24:30Z",
+    "user": {
+     "login": "tumma72",
+     "type": "User"
+    },
+    "body": ""
+   },
+   {
+    "id": 6211223542,
+    "state": "COMMENTED",
+    "commit_id": "3a97edd1ce51307673494ba99333d339acd6aa8c",
+    "submitted_at": "2026-12-06T14:32:18Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "Automatic review of `3a97edd`: 2 findings (F1, F2), each its own comment. The full review is the summary comment of [this run](https://github.com/AIRIA-Systems-GmbH/AIRIA-process/actions/runs/47660641702)."
+   }
+  ],
+  "comments": [
+   {
+    "id": 4817177727,
+    "in_reply_to_id": null,
+    "created_at": "2026-12-06T14:22:17Z",
+    "html_url": "https://github.com/AIRIA-Systems-GmbH/AIRIA-process/pull/1086#discussion_r4817177727",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "**minor** \u00b7 F1\u2026\n\n<!-- airia-finding run=47659321535 id=F1 file=src/airia/cli/commands/process/query.py -->"
+   },
+   {
+    "id": 4817177824,
+    "in_reply_to_id": null,
+    "created_at": "2026-12-06T14:22:19Z",
+    "html_url": "https://github.com/AIRIA-Systems-GmbH/AIRIA-process/pull/1086#discussion_r4817177824",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "**nit** \u00b7 F2\u2026\n\n<!-- airia-finding run=47659321535 id=F2 file=src/airia/cli/commands/process/variant_commands.py -->"
+   },
+   {
+    "id": 4817177906,
+    "in_reply_to_id": null,
+    "created_at": "2026-12-06T14:22:20Z",
+    "html_url": "https://github.com/AIRIA-Systems-GmbH/AIRIA-process/pull/1086#discussion_r4817177906",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "**nit** \u00b7 F3\u2026\n\n<!-- airia-finding run=47659321535 id=F3 file=tests/unit/cli/test_cli_process_query_thin.py -->"
+   },
+   {
+    "id": 4817186163,
+    "in_reply_to_id": 4817177906,
+    "created_at": "2026-12-06T14:24:28Z",
+    "html_url": "https://github.com/AIRIA-Systems-GmbH/AIRIA-process/pull/1086#discussion_r4817186163",
+    "user": {
+     "login": "tumma72",
+     "type": "User"
+    },
+    "body": "Fixed in 3a97edd1c: the three function-local imports became one module\u2026"
+   },
+   {
+    "id": 4817186238,
+    "in_reply_to_id": 4817177824,
+    "created_at": "2026-12-06T14:24:30Z",
+    "html_url": "https://github.com/AIRIA-Systems-GmbH/AIRIA-process/pull/1086#discussion_r4817186238",
+    "user": {
+     "login": "tumma72",
+     "type": "User"
+    },
+    "body": "No code change needed. The legacy 409 path had nothing to map to: `cre\u2026"
+   },
+   {
+    "id": 4817186310,
+    "in_reply_to_id": 4817177727,
+    "created_at": "2026-12-06T14:24:30Z",
+    "html_url": "https://github.com/AIRIA-Systems-GmbH/AIRIA-process/pull/1086#discussion_r4817186310",
+    "user": {
+     "login": "tumma72",
+     "type": "User"
+    },
+    "body": "Left as is on purpose: the bare listing (no type) is reachable only th\u2026"
+   }
+  ],
+  "issue_comments": [
+   {
+    "id": 7458936664,
+    "created_at": "2026-12-06T14:22:22Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "I've finished reading the diff and the CI logs. I'm writing \u2026\n\n### Findings\n\n- **F1** (minor) `src/airia/cli/commands/process/query.py:213` \u2014 [comment](https://github.com/AIRIA-Systems-GmbH/AIRIA-process/pull/1086#discussion_r4817177727)\n- **F2** (nit) `src/airia/cli/commands/process/variant_commands.py:160` \u2014 [comment](https://github.com/AIRIA-Systems-GmbH/AIRIA-process/pull/1086#discussion_r4817177824)\n- **F3** (nit) `tests/unit/cli/test_cli_process_query_thin.py:500` \u2014 [comment](https://github.com/AIRIA-Systems-GmbH/AIRIA-process/pull/1086#discussion_r4817177906)\n\n---\n_Automatic review by `claude-code-review.yml` \u2014 [run log](https://github.com/AIRIA-Systems-GmbH/AIRIA-process/actions/runs/47659321535), Claude Code 2.1.337._\n"
+   },
+   {
+    "id": 7459078452,
+    "created_at": "2026-12-06T14:32:19Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "No gate is red, and the PR's own claims hold up. Two finding\u2026\n\n### Findings\n\n- **F1** (minor) `src/airia/cli/commands/process/query.py:219` (still open from an earlier review) \u2014 [comment](https://github.com/AIRIA-Systems-GmbH/AIRIA-process/pull/1086#discussion_r4817177727)\n- **F2** (nit) `src/airia/cli/commands/process/variant_commands.py:160` (still open from an earlier review) \u2014 [comment](https://github.com/AIRIA-Systems-GmbH/AIRIA-process/pull/1086#discussion_r4817177824)\n\n---\n_Automatic review by `claude-code-review.yml` \u2014 [run log](https://github.com/AIRIA-Systems-GmbH/AIRIA-process/actions/runs/47660641702), Claude Code 2.1.337._\n"
+   }
+  ],
+  "check_runs": [
+   {
+    "name": "Claude Review / claude-review",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "daemon-tests",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "tests",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "claude / claude",
+    "status": "completed",
+    "conclusion": "skipped"
+   },
+   {
+    "name": "claude / claude",
+    "status": "completed",
+    "conclusion": "skipped"
+   },
+   {
+    "name": "claude / claude",
+    "status": "completed",
+    "conclusion": "skipped"
+   },
+   {
+    "name": "claude / claude",
+    "status": "completed",
+    "conclusion": "skipped"
+   },
+   {
+    "name": "claude / claude",
+    "status": "completed",
+    "conclusion": "skipped"
+   },
+   {
+    "name": "test-shard (rest, tests, --ignore=tests/unit --ignore=tests/acceptance --ignore=tests/integration...",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "test-shard (unit-other, tests/unit, --ignore=tests/unit/cli)",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "daemon-shard (1, tests/integration/control/test_integration_control_daemon_lifecycle.py tests/int...",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "test-shard (unit-cli, tests/unit/cli)",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "daemon-shard (2, tests/integration/control/test_integration_control_two_checkouts.py tests/integr...",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "test-shard (acceptance, tests/acceptance)",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "daemon-shard (3, tests/integration/control/test_integration_control_c8_cross_process_ids.py tests...",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "test-shard (integration-release, tests/integration tests/release, --ignore=tests/integration/cont...",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "lint",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "claude / claude",
+    "status": "completed",
+    "conclusion": "skipped"
+   },
+   {
+    "name": "perf",
+    "status": "completed",
+    "conclusion": "skipped"
+   },
+   {
+    "name": "changes",
+    "status": "completed",
+    "conclusion": "success"
+   }
+  ],
+  "statuses": []
+ },
+ "pr1094": {
+  "pr": {
+   "state": "closed",
+   "draft": false,
+   "merged": true,
+   "mergeable": null,
+   "mergeable_state": "unknown",
+   "head": {
+    "sha": "e7be9f22a86271fbc5368b1cb596b2598723ba9f"
+   }
+  },
+  "reviews": [
+   {
+    "id": 6212605702,
+    "state": "COMMENTED",
+    "commit_id": "3131e32f5b54c70795366cf0306811234470391a",
+    "submitted_at": "2026-12-06T19:14:46Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": ""
+   },
+   {
+    "id": 6212605817,
+    "state": "COMMENTED",
+    "commit_id": "3131e32f5b54c70795366cf0306811234470391a",
+    "submitted_at": "2026-12-06T19:14:47Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": ""
+   },
+   {
+    "id": 6212605993,
+    "state": "COMMENTED",
+    "commit_id": "3131e32f5b54c70795366cf0306811234470391a",
+    "submitted_at": "2026-12-06T19:14:48Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "Automatic review of `3131e32`: 2 findings (F1, F2), each its own comment. The full review is the summary comment of [this run](https://github.com/AIRIA-Systems-GmbH/AIRIA-process/actions/runs/47689256545)."
+   },
+   {
+    "id": 6212614718,
+    "state": "COMMENTED",
+    "commit_id": "b6c7131688d8d2246747bfeeefab6d84043bc265",
+    "submitted_at": "2026-12-06T19:16:01Z",
+    "user": {
+     "login": "tumma72",
+     "type": "User"
+    },
+    "body": ""
+   },
+   {
+    "id": 6212614854,
+    "state": "COMMENTED",
+    "commit_id": "b6c7131688d8d2246747bfeeefab6d84043bc265",
+    "submitted_at": "2026-12-06T19:16:02Z",
+    "user": {
+     "login": "tumma72",
+     "type": "User"
+    },
+    "body": ""
+   },
+   {
+    "id": 6212754423,
+    "state": "COMMENTED",
+    "commit_id": "b6c7131688d8d2246747bfeeefab6d84043bc265",
+    "submitted_at": "2026-12-06T19:40:38Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "Automatic review of `b6c7131`: 1 finding (F3), each its own comment. The full review is the summary comment of [this run](https://github.com/AIRIA-Systems-GmbH/AIRIA-process/actions/runs/47690359423)."
+   },
+   {
+    "id": 6212878117,
+    "state": "COMMENTED",
+    "commit_id": "e7be9f22a86271fbc5368b1cb596b2598723ba9f",
+    "submitted_at": "2026-12-06T20:04:06Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "Automatic review of `e7be9f2`: no findings. The full review is the summary comment of [this run](https://github.com/AIRIA-Systems-GmbH/AIRIA-process/actions/runs/47694182658)."
+   }
+  ],
+  "comments": [
+   {
+    "id": 4818351273,
+    "in_reply_to_id": null,
+    "created_at": "2026-12-06T19:14:46Z",
+    "html_url": "https://github.com/AIRIA-Systems-GmbH/AIRIA-process/pull/1094#discussion_r4818351273",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "**minor** \u00b7 F1\u2026\n\n<!-- airia-finding run=47689256545 id=F1 file=src/airia/control/_app.py -->"
+   },
+   {
+    "id": 4818351377,
+    "in_reply_to_id": null,
+    "created_at": "2026-12-06T19:14:47Z",
+    "html_url": "https://github.com/AIRIA-Systems-GmbH/AIRIA-process/pull/1094#discussion_r4818351377",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "**minor** \u00b7 F2\u2026\n\n<!-- airia-finding run=47689256545 id=F2 file=tests/unit/cli/test_cli_entity_crud_artifact_field_relationship_flags.py -->"
+   },
+   {
+    "id": 4818358262,
+    "in_reply_to_id": 4818351273,
+    "created_at": "2026-12-06T19:16:01Z",
+    "html_url": "https://github.com/AIRIA-Systems-GmbH/AIRIA-process/pull/1094#discussion_r4818358262",
+    "user": {
+     "login": "tumma72",
+     "type": "User"
+    },
+    "body": "Fixed in b6c713168: trimmed the stale legacy-port comment, _app.py is \u2026"
+   },
+   {
+    "id": 4818358390,
+    "in_reply_to_id": 4818351377,
+    "created_at": "2026-12-06T19:16:02Z",
+    "html_url": "https://github.com/AIRIA-Systems-GmbH/AIRIA-process/pull/1094#discussion_r4818358390",
+    "user": {
+     "login": "tumma72",
+     "type": "User"
+    },
+    "body": "Fixed in b6c713168: added test_inverse_of_without_references_is_refuse\u2026"
+   }
+  ],
+  "issue_comments": [
+   {
+    "id": 7463199240,
+    "created_at": "2026-12-06T19:14:49Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "Checking is almost finished. CI is green. I found one small \u2026\n\n### Findings\n\n- **F1** (minor) `src/airia/control/_app.py:89` \u2014 [comment](https://github.com/AIRIA-Systems-GmbH/AIRIA-process/pull/1094#discussion_r4818351273)\n- **F2** (minor) `tests/unit/cli/test_cli_entity_crud_artifact_field_relationship_flags.py` \u2014 [comment](https://github.com/AIRIA-Systems-GmbH/AIRIA-process/pull/1094#discussion_r4818351377)\n\n---\n_Automatic review by `claude-code-review.yml` \u2014 [run log](https://github.com/AIRIA-Systems-GmbH/AIRIA-process/actions/runs/47689256545), Claude Code 2.1.337._\n"
+   },
+   {
+    "id": 7463605199,
+    "created_at": "2026-12-06T19:40:39Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "The earlier review's F1 and F2 look resolved. The `tests` ga\u2026\n\n### Findings\n\n- **Failing test:** `test_flipped_to_true_with_nothing_else_changed_dev_deploy_exits_zero[setting-absent]` in `tests/acceptance/test_acceptance_req200_ac12_wheel_setting_off.py:112`. It asserts `after == before` at line 112. The failing test log shows the \"Full diff\" adding new `__pycache__/*.pyc` entries under the wheel site (`airia/cli/...`) between the two snapshots.\n- **F3** (major) `tests/acceptance/test_acceptance_req200_ac12_wheel_setting_off.py:112` (not in the diff: answer in a PR comment that quotes its id)\n\n---\n_Automatic review by `claude-code-review.yml` \u2014 [run log](https://github.com/AIRIA-Systems-GmbH/AIRIA-process/actions/runs/47690359423), Claude Code 2.1.337._\n"
+   },
+   {
+    "id": 7463954642,
+    "created_at": "2026-12-06T20:04:07Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "F3 is resolved: the head `e7be9f2` sets `PYTHONDONTWRITEBYTE\u2026\n\n### Findings\n\n- **F3 (resolved):** `tests/helpers/designer_wheel_helpers.py:204` now sets `PYTHONDONTWRITEBYTECODE=1` for the wheel CLI, so the refused `dev-deploy` no longer writes `.pyc` files into the site. The acceptance log (`146223330775`) ends with `798 passed, 1 skipped, 1 xfailed`.\n\n---\n_Automatic review by `claude-code-review.yml` \u2014 [run log](https://github.com/AIRIA-Systems-GmbH/AIRIA-process/actions/runs/47694182658), Claude Code 2.1.337._\n"
+   }
+  ],
+  "check_runs": [
+   {
+    "name": "Claude Review / claude-review",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "daemon-tests",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "tests",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "test-shard (integration-release, tests/integration tests/release, --ignore=tests/integration/cont...",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "test-shard (rest, tests, --ignore=tests/unit --ignore=tests/acceptance --ignore=tests/integration...",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "test-shard (acceptance, tests/acceptance)",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "daemon-shard (2, tests/integration/control/test_integration_control_two_checkouts.py tests/integr...",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "test-shard (unit-other, tests/unit, --ignore=tests/unit/cli)",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "test-shard (unit-cli, tests/unit/cli)",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "daemon-shard (1, tests/integration/control/test_integration_control_daemon_lifecycle.py tests/int...",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "lint",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "daemon-shard (3, tests/integration/control/test_integration_control_artifact_agent_writes_and_tra...",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "perf",
+    "status": "completed",
+    "conclusion": "skipped"
+   },
+   {
+    "name": "changes",
+    "status": "completed",
+    "conclusion": "success"
+   }
+  ],
+  "statuses": []
+ },
+ "smem240": {
+  "pr": {
+   "state": "closed",
+   "draft": false,
+   "merged": true,
+   "mergeable": null,
+   "mergeable_state": "unknown",
+   "head": {
+    "sha": "df90617f109a9a67da1c8cec622e13f251aed1ee"
+   }
+  },
+  "reviews": [
+   {
+    "id": 6212622316,
+    "state": "COMMENTED",
+    "commit_id": "6688e0f82a7334d0703fe2e702a4c9a4f6ef82da",
+    "submitted_at": "2026-12-06T19:16:57Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": ""
+   },
+   {
+    "id": 6212622417,
+    "state": "COMMENTED",
+    "commit_id": "6688e0f82a7334d0703fe2e702a4c9a4f6ef82da",
+    "submitted_at": "2026-12-06T19:16:58Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "Automatic review of `6688e0f`: 1 finding (F1), each its own comment. The full review is the summary comment of [this run](https://github.com/AIRIA-Systems-GmbH/Second-Memory-System/actions/runs/47690089815)."
+   },
+   {
+    "id": 6212658144,
+    "state": "COMMENTED",
+    "commit_id": "df90617f109a9a67da1c8cec622e13f251aed1ee",
+    "submitted_at": "2026-12-06T19:21:35Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": ""
+   },
+   {
+    "id": 6212658217,
+    "state": "COMMENTED",
+    "commit_id": "df90617f109a9a67da1c8cec622e13f251aed1ee",
+    "submitted_at": "2026-12-06T19:21:36Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "Automatic review of `df90617`: 2 findings (F1, F2), each its own comment. The full review is the summary comment of [this run](https://github.com/AIRIA-Systems-GmbH/Second-Memory-System/actions/runs/47690289050)."
+   },
+   {
+    "id": 6212662799,
+    "state": "COMMENTED",
+    "commit_id": "df90617f109a9a67da1c8cec622e13f251aed1ee",
+    "submitted_at": "2026-12-06T19:22:27Z",
+    "user": {
+     "login": "tumma72",
+     "type": "User"
+    },
+    "body": ""
+   },
+   {
+    "id": 6212663507,
+    "state": "COMMENTED",
+    "commit_id": "df90617f109a9a67da1c8cec622e13f251aed1ee",
+    "submitted_at": "2026-12-06T19:22:36Z",
+    "user": {
+     "login": "tumma72",
+     "type": "User"
+    },
+    "body": ""
+   }
+  ],
+  "comments": [
+   {
+    "id": 4818363544,
+    "in_reply_to_id": null,
+    "created_at": "2026-12-06T19:16:57Z",
+    "html_url": "https://github.com/AIRIA-Systems-GmbH/Second-Memory-System/pull/240#discussion_r4818363544",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "**nit** \u00b7 F1\u2026\n\n<!-- airia-finding run=47690089815 id=F1 file=tools/dispatch-web/dispatch_web/runs.py -->"
+   },
+   {
+    "id": 4818387877,
+    "in_reply_to_id": null,
+    "created_at": "2026-12-06T19:21:36Z",
+    "html_url": "https://github.com/AIRIA-Systems-GmbH/Second-Memory-System/pull/240#discussion_r4818387877",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "**minor** \u00b7 F2\u2026\n\n<!-- airia-finding run=47690289050 id=F2 file=tools/dispatch-web/pyproject.toml -->"
+   },
+   {
+    "id": 4818390976,
+    "in_reply_to_id": 4818363544,
+    "created_at": "2026-12-06T19:22:27Z",
+    "html_url": "https://github.com/AIRIA-Systems-GmbH/Second-Memory-System/pull/240#discussion_r4818390976",
+    "user": {
+     "login": "tumma72",
+     "type": "User"
+    },
+    "body": "Accepted as is. The thresholds are read only by dispatch-web (runs.py)\u2026"
+   },
+   {
+    "id": 4818391595,
+    "in_reply_to_id": 4818387877,
+    "created_at": "2026-12-06T19:22:36Z",
+    "html_url": "https://github.com/AIRIA-Systems-GmbH/Second-Memory-System/pull/240#discussion_r4818391595",
+    "user": {
+     "login": "tumma72",
+     "type": "User"
+    },
+    "body": "accepted as is: dispatch-web is a local-only tool on Andrea's Mac (sam\u2026"
+   }
+  ],
+  "issue_comments": [
+   {
+    "id": 7463236577,
+    "created_at": "2026-12-06T19:16:59Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "No blocking findings on this head. I read the diff and CI's \u2026\n\n### Findings\n\n- **F1** (nit) `tools/dispatch-web/dispatch_web/runs.py:47` \u2014 [comment](https://github.com/AIRIA-Systems-GmbH/Second-Memory-System/pull/240#discussion_r4818363544)\n\n---\n_Automatic review by `claude-code-review.yml` \u2014 [run log](https://github.com/AIRIA-Systems-GmbH/Second-Memory-System/actions/runs/47690089815), Claude Code 2.1.337._\n"
+   },
+   {
+    "id": 7463316175,
+    "created_at": "2026-12-06T19:21:38Z",
+    "user": {
+     "login": "github-actions[bot]",
+     "type": "Bot"
+    },
+    "body": "The head now moves the dispatch-web framework pins from a de\u2026\n\n### Findings\n\n- **F1** (nit) `tools/dispatch-web/dispatch_web/runs.py:47` (still open from an earlier review) \u2014 [comment](https://github.com/AIRIA-Systems-GmbH/Second-Memory-System/pull/240#discussion_r4818363544)\n- **F2** (minor) `tools/dispatch-web/pyproject.toml:26` \u2014 [comment](https://github.com/AIRIA-Systems-GmbH/Second-Memory-System/pull/240#discussion_r4818387877)\n\n---\n_Automatic review by `claude-code-review.yml` \u2014 [run log](https://github.com/AIRIA-Systems-GmbH/Second-Memory-System/actions/runs/47690289050), Claude Code 2.1.337._\n"
+   }
+  ],
+  "check_runs": [
+   {
+    "name": "claude / claude",
+    "status": "completed",
+    "conclusion": "skipped"
+   },
+   {
+    "name": "claude / claude",
+    "status": "completed",
+    "conclusion": "skipped"
+   },
+   {
+    "name": "claude / claude",
+    "status": "completed",
+    "conclusion": "skipped"
+   },
+   {
+    "name": "claude / claude",
+    "status": "completed",
+    "conclusion": "skipped"
+   },
+   {
+    "name": "ci / claude-review / claude-review",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "ci / coverage ${{ (matrix.python || '(.python-version)') }}",
+    "status": "completed",
+    "conclusion": "skipped"
+   },
+   {
+    "name": "ci / gate",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "ci / lint",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "ci / test (.python-version)",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "ci / security",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "ci / changes",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "name": "Shell syntax",
+    "status": "completed",
+    "conclusion": "success"
+   }
+  ],
+  "statuses": []
+ }
+}

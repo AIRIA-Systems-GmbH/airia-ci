@@ -102,12 +102,12 @@ def bare(**env) -> dict:
     return {**{k: v for k, v in os.environ.items() if k.startswith("COVERAGE_")}, **env}
 
 
-def execute(file: Path, args: list[str], env: dict, cwd: Path) -> subprocess.CompletedProcess:
+def execute(file: Path, args: list[str], env: dict, cwd: Path, stdin: str | None = None) -> subprocess.CompletedProcess:
     """Run a shell script (under kcov when measuring); never raises on a non-zero exit, the test asserts it."""
     cmd = ["bash", "--noprofile", "--norc", str(file), *args]
     if os.environ.get("KCOV_OUT"):
         cmd = ["kcov", f"--include-path={SRC},{ROOT / '.github'},{ROOT / 'templates'},{ROOT / 'runners/measure.sh'}", os.environ["KCOV_OUT"], str(file), *args]
-    return subprocess.run(cmd, env=env, cwd=cwd, capture_output=True, text=True)
+    return subprocess.run(cmd, env=env, cwd=cwd, capture_output=True, text=True, input=stdin)
 
 
 def run_block(path: Path, step_name: str, env: dict, cwd: Path) -> subprocess.CompletedProcess:
@@ -239,8 +239,8 @@ class Runner:
     def run(self, path: Path, step_name: str, cwd: Path | None = None, **env) -> subprocess.CompletedProcess:
         return run_block(path, step_name, self.env(**env), cwd or self.tmp)
 
-    def script(self, file: Path, *args: str, cwd: Path | None = None, **env) -> subprocess.CompletedProcess:
-        return execute(file, list(args), self.env(**env), cwd or self.tmp)
+    def script(self, file: Path, *args: str, cwd: Path | None = None, stdin: str | None = None, **env) -> subprocess.CompletedProcess:
+        return execute(file, list(args), self.env(**env), cwd or self.tmp, stdin)
 
     def env(self, **env) -> dict:
         return {

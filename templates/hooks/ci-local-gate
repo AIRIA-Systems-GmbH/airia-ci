@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 AIRIA Systems GmbH
+# SPDX-License-Identifier: Apache-2.0
+"""The local gate of a repository that has its own workflows.
+
+The repository declares its commands in `.airia-ci/local-gate.toml`:
+
+    fast = "ruff check ."                      # seconds; the pre-push hook runs it on every push
+    full = ["make lint", "make test-all"]      # what CI runs; a string or a list of steps
+
+    ci-local-gate            run every `full` step in order from the repository root, time each, stop at the
+                             first failure, and on success write the pass stamp for HEAD's tree
+    ci-local-gate fast       run `fast` (what the pre-push hook calls)
+    ci-local-gate check TREE...   exit 1 and name the commands to run unless every TREE has a stamp
+
+The stamp is `$(git rev-parse --git-common-dir)/ci-local/<tree-sha>`: the tree, not the commit, so an amend or a
+rebase that changes no file keeps it, and every worktree of the clone shares it. It is written only when the
+working tree is clean (nothing modified, nothing untracked that git does not ignore): a gate that ran over files
+HEAD does not contain says nothing about what is pushed. templates/hooks/pre-push refuses a push whose tree has
+no stamp. Installed by templates/hooks/install.sh; HOWTO.md ("Run the gate before you push") has the rest.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import time
+import tomllib
+from pathlib import Path
+
+CONFIG = ".airia-ci/local-gate.toml"
+
+
+class GateError(Exception):
+    """The declaration is missing or malformed, or the stamp cannot honestly be written."""
+
+
+def git(*args: str, cwd: Path | None = None) -> str:
+    p = subprocess.run(["git", *args], capture_output=True, text=True, cwd=cwd, check=False)
+    if p.returncode:
+        raise GateError(f"git {' '.join(args)} failed: {p.stderr.strip()}")
+    return p.stdout.strip()
+
+
+def root_dir() -> Path:
+    return Path(git("rev-parse", "--show-toplevel"))
+
+
+def declared(root: Path, key: str) -> list[str]:
+    path = root / CONFIG
+    if not path.is_file():
+        raise GateError(f"{CONFIG} is missing; declare `fast` and `full` commands in it")
+    try:
+        value = tomllib.loads(path.read_text()).get(key)
+    except tomllib.TOMLDecodeError as exc:
+        raise GateError(f"{CONFIG} is not valid TOML: {exc}") from exc
+    steps = [value] if isinstance(value, str) else value
+    if not steps or not all(isinstance(s, str) and s.strip() for s in steps):
+        raise GateError(f"{CONFIG} needs `{key}` as a command or a list of commands")
+    return steps
+
+
+def stamp_dir(root: Path) -> Path:
+    return (root / git("rev-parse", "--git-common-dir", cwd=root)).resolve() / "ci-local"
+
+
+def run_steps(root: Path, steps: list[str]) -> list[tuple[str, float, int]]:
+    """Run each step through the shell until one fails; (command, seconds, exit status) for each that ran."""
+    done = []
+    for step in steps:
+        print(f"== {step}", flush=True)
+        started = time.monotonic()
+        status = subprocess.run(["bash", "-c", step], cwd=root, check=False).returncode
+        done.append((step, time.monotonic() - started, status))
+        if status:
+            break
+    return done
+
+
+def table(done: list[tuple[str, float, int]]) -> str:
+    return "\n".join(f"{'ok  ' if status == 0 else 'FAIL'} {seconds:7.1f}s  {step}" for step, seconds, status in done)
+
+
+def full(root: Path) -> int:
+    steps = declared(root, "full")
+    dirty = git("status", "--porcelain", "--untracked-files=normal", cwd=root)
+    if dirty:
+        raise GateError("the working tree is not clean, so a pass would say nothing about the commit; commit or "
+                        "remove these first:\n" + dirty)
+    done = run_steps(root, steps)
+    print("\n" + table(done))
+    if done[-1][2]:
+        print("ci-local-gate: FAILED, no stamp written", file=sys.stderr)
+        return 1
+    changed = git("status", "--porcelain", "--untracked-files=normal", cwd=root)
+    if changed:
+        raise GateError("a step changed the working tree, so what passed is not what HEAD holds; commit the "
+                        "change (or make the step leave the tree alone) and run the gate again:\n" + changed)
+    tree = git("rev-parse", "HEAD^{tree}", cwd=root)
+    where = stamp_dir(root)
+    where.mkdir(parents=True, exist_ok=True)
+    (where / tree).write_text(f"{git('rev-parse', 'HEAD', cwd=root)}\n{table(done)}\n")
+    print(f"ci-local-gate: passed; stamped tree {tree[:12]}")
+    return 0
+
+
+def fast(root: Path) -> int:
+    done = run_steps(root, declared(root, "fast"))
+    if done[-1][2]:
+        print("ci-local-gate: the fast command failed\n" + table(done), file=sys.stderr)
+        return 1
+    return 0
+
+
+def check(root: Path, trees: list[str]) -> int:
+    missing = [t for t in trees if not (stamp_dir(root) / t).is_file()]
+    for tree in missing:
+        print(f"ci-local-gate: no pass stamp for tree {tree[:12]}", file=sys.stderr)
+    return 1 if missing else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    try:
+        root = root_dir()
+        if not args:
+            return full(root)
+        if args[0] == "fast" and len(args) == 1:
+            return fast(root)
+        if args[0] == "check" and len(args) > 1:
+            return check(root, args[1:])
+    except GateError as exc:
+        print(f"ci-local-gate: {exc}", file=sys.stderr)
+        return 2
+    print("usage: ci-local-gate [fast | check TREE...]", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
