@@ -46,9 +46,11 @@ def person(cid, reply_to, at, login="tumma72", body="Fixed."):
             "body": body, "html_url": f"https://x/pull/7#discussion_r{cid}"}
 
 
-def thread(tid, first_id, resolved=False, marker=True):
+def thread(tid, first_id, resolved=False, marker=True, replies=(), author="Bot"):
     body = "**minor** · F1\n\ntext" + ("\n\n<!-- airia-finding run=5 id=F1 file=a.py -->" if marker else "")
-    return {"id": tid, "isResolved": resolved, "comments": {"nodes": [{"databaseId": first_id, "body": body}]}}
+    return {"id": tid, "isResolved": resolved, "comments": {"nodes": [
+        {"databaseId": first_id, "body": body, "author": {"__typename": author}},
+        *[{"databaseId": first_id + 1 + i, "body": "reply", "author": {"__typename": who}} for i, who in enumerate(replies)]]}}
 
 
 def thread_page(*nodes):
@@ -296,6 +298,16 @@ class MergeGuard(unittest.TestCase):
         pages = [thread_page(thread("T-quote", F1, marker=False), thread("T-old", 99), thread("T-done", F2, resolved=True))]
         code, _, _ = self.run_guard(opened("smem240"), "--merge", threads=pages)
         self.assertEqual((code, self.mutations()), (0, []))
+
+    def test_a_finding_the_latest_review_dropped_is_resolved_only_with_a_persons_reply_in_its_thread(self):
+        # PR #193's own F1: answered, fixed and left out of the next review, so rule e never saw it, yet its open
+        # thread blocked the merge.
+        pages = [thread_page(thread("T-answered", 100, replies=("User",)), thread("T-bot-only", 200, replies=("Bot",)),
+                             thread("T-unanswered", 300), thread("T-person", 400, marker=False, author="User", replies=("User",)),
+                             thread("T-quote", 500, author="User", replies=("User",)))]
+        code, _, _ = self.run_guard(opened("pr1094"), "--merge", threads=pages)
+        self.assertEqual(code, 0)
+        self.assertEqual([next(a for a in m if a.startswith("thread=")) for m in self.mutations()], ["thread=T-answered"])
 
     def test_nothing_is_resolved_when_a_rule_refuses_or_when_not_merging(self):
         d = opened("smem240")

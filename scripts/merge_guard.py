@@ -51,7 +51,7 @@ query($owner: String!, $name: String!, $pr: Int!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $pr) {
       reviewThreads(first: 100, after: $endCursor) {
-        nodes { id isResolved comments(first: 1) { nodes { databaseId body } } }
+        nodes { id isResolved comments(first: 100) { nodes { databaseId body author { __typename } } } }
         pageInfo { hasNextPage endCursor }
       }
     }
@@ -152,19 +152,23 @@ def answered(fid: str, rest: str, comments: list, issue_comments: list, posted: 
 
 
 def resolve_answered(repo: str, pr: int, accepted: set[int]) -> list[str]:
-    """Resolve the unresolved threads that open with a finding rule e accepted; the ids of the threads resolved.
+    """Resolve the unresolved bot-finding threads that are answered; the ids of the threads resolved.
 
     The ruleset requires resolved threads, and an answered finding's thread stays open until someone resolves it.
-    Only a thread whose first comment is a bot finding (the marker) AND is one rule e accepted is touched: never a
-    thread of a finding that was not accepted, and never a person's thread.
+    Only a thread whose first comment is a bot's finding (the marker) is ever touched, and only when
+    (1) it is a finding rule e accepted, or (2) the latest review no longer lists it and a person replied in the
+    thread: rule e judged every finding the review lists (the guard refused before this point unless all were
+    accepted), so such a thread is one the review dropped. Never a person's thread, never an unanswered thread.
     """
     owner, name = repo.split("/", 1)
     pages = gh_json("graphql", "-f", f"query={THREADS}", "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"pr={pr}")
     resolved = []
     for page in pages:
         for t in page["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]:
-            first = t["comments"]["nodes"][0]
-            if t["isResolved"] or first["databaseId"] not in accepted or not MARKER.search(first["body"] or ""):
+            first, *replies = t["comments"]["nodes"]
+            if t["isResolved"] or first["author"]["__typename"] != "Bot" or not MARKER.search(first["body"] or ""):
+                continue
+            if first["databaseId"] not in accepted and not any(c["author"]["__typename"] != "Bot" for c in replies):
                 continue
             gh_run("graphql", "-f", f"query={RESOLVE}", "-F", f"thread={t['id']}")
             resolved.append(t["id"])
