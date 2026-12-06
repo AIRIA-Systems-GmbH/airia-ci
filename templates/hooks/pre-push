@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 AIRIA Systems GmbH
+# SPDX-License-Identifier: Apache-2.0
+#
+# The pre-push hook of a repository with its own workflows: it runs the
+# repository's declared `fast` command, then refuses the push unless the full
+# local gate (ci-local-gate) wrote a pass stamp for the tree of every commit
+# pushed. The declaration is .airia-ci/local-gate.toml; a repository without it
+# is not gated and the push goes through. Installed by install.sh next to
+# ci-local-gate. HOWTO.md: "Run the gate before you push".
+#
+# CI_LOCAL_SKIP=1 skips both, for a human who has a reason. An agent never sets
+# it: the CI run on the pushed commit is the cost of a push that skipped the gate.
+set -euo pipefail
+
+if [ "${CI_LOCAL_SKIP:-}" = 1 ]; then
+  echo "pre-push: CI_LOCAL_SKIP=1, the local gate is skipped" >&2
+  exit 0
+fi
+
+# git feeds "<local ref> <local sha> <remote ref> <remote sha>" per ref on stdin; read it before any command can.
+pushed="$(cat)"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+if [ ! -f .airia-ci/local-gate.toml ]; then
+  echo "pre-push: no .airia-ci/local-gate.toml in $root; no local gate declared" >&2
+  exit 0
+fi
+
+python3 "$here/ci-local-gate" fast < /dev/null
+
+trees=()
+while read -r _ sha _; do
+  # An empty or all-zero sha is a deleted ref: it pushes no commit.
+  [ -n "${sha//0/}" ] || continue
+  trees+=("$(git rev-parse "$sha^{tree}")")
+done <<< "$pushed"
+[ "${#trees[@]}" -gt 0 ] || exit 0
+
+if ! python3 "$here/ci-local-gate" check "${trees[@]}"; then
+  echo "pre-push: refused. Run the full local gate on this commit, with a clean working tree, then push again:" >&2
+  echo "  python3 \"$here/ci-local-gate\"" >&2
+  exit 1
+fi
