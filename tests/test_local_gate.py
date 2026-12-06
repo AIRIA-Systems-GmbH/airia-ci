@@ -105,14 +105,24 @@ class TheRunner(Repo):
             self.git("checkout", "-q", "--", ".")
             self.git("clean", "-fdq")
 
+    def test_a_step_that_changes_the_tree_gets_no_stamp(self):
+        for step in ("echo more >> f.txt", "touch generated.txt"):
+            self.declare(f'full = "{step}"\n')
+            p = self.gate()
+            self.assertEqual(p.returncode, 2, step)
+            self.assertIn("a step changed the working tree", p.stderr)
+            self.assertFalse(self.stamp().exists())
+            self.git("checkout", "-q", "--", ".")
+            self.git("clean", "-fdq")
+
     def test_ignored_files_do_not_make_the_tree_dirty_and_steps_run_from_the_root(self):
         (self.repo / ".gitignore").write_text("junk\n")
-        self.declare('full = "pwd > where"\n')
+        self.declare('full = "pwd > ../where"\n')
         (self.repo / "junk").write_text("x")
         (self.repo / "sub").mkdir()
         p = self.gate(cwd=self.repo / "sub")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual((self.repo / "where").read_text().strip(), str(self.repo.resolve()))
+        self.assertEqual((self.r.tmp / "where").read_text().strip(), str(self.repo.resolve()))
 
     def test_the_stamp_is_the_trees_so_an_amend_keeps_it_and_a_worktree_shares_it(self):
         self.assertEqual(self.gate().returncode, 0)

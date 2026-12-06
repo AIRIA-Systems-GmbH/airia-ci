@@ -92,6 +92,10 @@ def full(root: Path) -> int:
     if done[-1][2]:
         print("ci-local-gate: FAILED, no stamp written", file=sys.stderr)
         return 1
+    changed = git("status", "--porcelain", "--untracked-files=normal", cwd=root)
+    if changed:
+        raise GateError("a step changed the working tree, so what passed is not what HEAD holds; commit the "
+                        "change (or make the step leave the tree alone) and run the gate again:\n" + changed)
     tree = git("rev-parse", "HEAD^{tree}", cwd=root)
     where = stamp_dir(root)
     where.mkdir(parents=True, exist_ok=True)

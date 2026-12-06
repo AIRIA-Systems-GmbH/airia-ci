@@ -17,7 +17,7 @@ after all pass, and the `sha` pins the merge to the head it checked.
   d. That review's summary lists no blocker, major or critical finding. A reply
      does not answer one: the next review has to drop it.
   e. Every other finding it lists has a reply from a person in its thread, or an
-     issue comment naming its id, posted AFTER that review. A reply that
+     issue comment that starts a line with its id (`F1: ...`), posted AFTER that review. A reply that
      predates a re-raise does not count, and a resolved thread is not a reply
      (an agent can resolve its own): this is stricter than findings.py, which
      is the rule a PR at the review cap merges by (airia-ci#71).
@@ -124,7 +124,7 @@ def answered(fid: str, rest: str, comments: list, issue_comments: list, posted: 
         marked = [c for c in comments if is_bot(c.get("user")) and (m := MARKER.search(c.get("body") or "")) and m.group(1) == fid]
         root = max(marked, key=lambda c: when(c["created_at"]))["id"] if marked else None
     by_person = [c for c in comments if not is_bot(c.get("user")) and c.get("in_reply_to_id") == root and root is not None]
-    named = [c for c in issue_comments if not is_bot(c.get("user")) and re.search(rf"\b{re.escape(fid)}\b", c["body"] or "")]
+    named = [c for c in issue_comments if not is_bot(c.get("user")) and re.search(rf"^[\s>*_-]*{re.escape(fid)}\b", c["body"] or "", re.M)]
     return any(when(c["created_at"]) > posted for c in by_person + named)
 
 

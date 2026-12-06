@@ -4,8 +4,9 @@
 #
 # The pre-push hook of a repository with its own workflows: it runs the
 # repository's declared `fast` command, then refuses the push unless the full
-# local gate (ci-local-gate) wrote a pass stamp for the tree of every commit
-# pushed. The declaration is .airia-ci/local-gate.toml; a repository without it
+# local gate (ci-local-gate) wrote a pass stamp for the tree of the tip commit
+# of every ref pushed (the tip's tree, not each commit's: a rebase or fixup that
+# leaves the tree as gated is the same code). The declaration is .airia-ci/local-gate.toml; a repository without it
 # is not gated and the push goes through. Installed by install.sh next to
 # ci-local-gate. HOWTO.md: "Run the gate before you push".
 #

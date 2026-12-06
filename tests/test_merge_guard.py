@@ -131,6 +131,10 @@ class MergeGuard(unittest.TestCase):
         self.assertEqual(self.run_guard(d)[0], 1)
         d["issue_comments"][-1].update(created_at="2026-12-06T19:25:00Z", body="F10 and F20 are fine")
         self.assertEqual(self.run_guard(d)[0], 1)
+        d["issue_comments"][-1].update(body="Re F1 and F2: still unresolved, see above")
+        self.assertEqual(self.run_guard(d)[0], 1, "a mention inside a sentence is not an answer")
+        d["issue_comments"][-1].update(body="> quoted\n\n**F1** accepted.\n- F2: kept")
+        self.assertEqual(self.run_guard(d)[0], 0)
         d["issue_comments"][-1].update(body="F1 F2", user={"login": "github-actions[bot]", "type": "Bot"})
         self.assertEqual(self.run_guard(d)[0], 1)
 
