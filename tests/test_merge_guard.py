@@ -322,6 +322,12 @@ class MergeGuard(unittest.TestCase):
         self.assertFalse([c for c in self.r.calls() if "pulls/7/merge" in " ".join(c["args"])])
         self.assertNotIn("merged o/r#7", out)
 
+    def test_a_failed_merge_after_resolving_says_the_threads_stay_resolved(self):
+        code, _, err = self.run_guard(opened("smem240"), "--merge", threads=[thread_page(thread("T1", F1))],
+                                      merge={"exit": 1, "stderr": "gh: Base branch was modified (HTTP 409)"})
+        self.assertEqual(code, 2)
+        self.assertIn("1 answered finding thread(s) stay resolved", err)
+
     def test_a_failed_merge_call_exits_2(self):
         code, out, err = self.run_guard(opened("pr1094"), "--merge", merge={"exit": 1, "stderr": "gh: Base branch was modified (HTTP 409)"})
         self.assertEqual(code, 2)

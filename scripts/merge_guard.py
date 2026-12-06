@@ -196,9 +196,14 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(f"ok: {args.repo}#{args.pr} passes every rule on {head[:7]}")
         if args.merge:
-            for thread in resolve_answered(args.repo, args.pr, accepted):
+            resolved = resolve_answered(args.repo, args.pr, accepted)
+            for thread in resolved:
                 print(f"resolved the answered finding thread {thread}")
-            merge(args.repo, args.pr, head, args.method)
+            try:
+                merge(args.repo, args.pr, head, args.method)
+            except LookupFailed as exc:
+                note = f" ({len(resolved)} answered finding thread(s) stay resolved; a re-run resolves none again)" if resolved else ""
+                raise LookupFailed(f"{exc}{note}") from exc
             print(f"merged {args.repo}#{args.pr} ({args.method}) at {head[:7]}")
     except LookupFailed as exc:
         print(f"error: {exc}", file=sys.stderr)
