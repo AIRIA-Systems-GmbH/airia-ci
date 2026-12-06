@@ -5,9 +5,12 @@
     python3 scripts/merge_guard.py --repo OWNER/NAME --pr N [--merge [--method squash]]
 
 Exits 0 when all hold, 1 after printing every reason one is refused, 2 when a
-lookup failed (never the same as "ok"). With `--merge` the guard merges, by
-`gh api -X PUT repos/O/R/pulls/N/merge -f merge_method=... -f sha=<head>`, only
-after all pass, and the `sha` pins the merge to the head it checked.
+lookup failed (never the same as "ok"). With `--merge`, only after all pass,
+the guard first resolves the review threads of the findings rule e accepted
+(the ruleset requires resolved threads; a thread rule e did not accept, and a
+thread that is not a bot finding, is left alone), then merges by
+`gh api -X PUT repos/O/R/pulls/N/merge -f merge_method=... -f sha=<head>`; the
+`sha` pins the merge to the head it checked.
 
   a. The PR is open, not a draft, and mergeable.
   b. Every check run and status on the head is success, skipped or neutral
@@ -43,6 +46,19 @@ PASSING = ("success", "skipped", "neutral")
 REVIEW = re.compile(r"^Automatic review of `([0-9a-f]{7,40})`")
 RUN = re.compile(r"/actions/runs/(\d+)")
 LISTED = re.compile(r"^- \*\*(\S+?)\*\* \((\w+)\)(.*)$", re.M)
+THREADS = """
+query($owner: String!, $name: String!, $pr: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $pr) {
+      reviewThreads(first: 100, after: $endCursor) {
+        nodes { id isResolved comments(first: 1) { nodes { databaseId body } } }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}
+"""
+RESOLVE = "mutation($thread: ID!) { resolveReviewThread(input: {threadId: $thread}) { thread { isResolved } } }"
 COMMENT_LINK = re.compile(r"#discussion_r(\d+)")
 
 
@@ -58,8 +74,8 @@ def flat(pages: list) -> list:
     return [x for page in pages for x in page]
 
 
-def check_rules(repo: str, pr: int) -> tuple[list[str], str]:
-    """Every reason the PR is refused, and the head it was judged on."""
+def check_rules(repo: str, pr: int) -> tuple[list[str], str, set[int]]:
+    """Every reason the PR is refused, the head it was judged on, and the finding comments rule e accepted."""
     reasons: list[str] = []
     info = gh_json(f"repos/{repo}/pulls/{pr}")[0]
     head = info["head"]["sha"]
@@ -68,13 +84,13 @@ def check_rules(repo: str, pr: int) -> tuple[list[str], str]:
     reviews = [r for r in flat(gh_json(f"repos/{repo}/pulls/{pr}/reviews"))
                if is_bot(r.get("user")) and REVIEW.match(r.get("body") or "")]
     if not reviews:
-        return reasons + ["c: the bot has not reviewed this PR"], head
+        return reasons + ["c: the bot has not reviewed this PR"], head, set()
     latest = max(reviews, key=lambda r: when(r["submitted_at"]))
     reviewed = REVIEW.match(latest["body"]).group(1)
     if not head.startswith(reviewed):
         reasons.append(f"c: the latest review is of {reviewed}, the head is {head[:7]}")
-    reasons += rules_d_e(repo, pr, latest)
-    return reasons, head
+    found, accepted = rules_d_e(repo, pr, latest)
+    return reasons + found, head, accepted
 
 
 def rule_a(info: dict) -> list[str]:
@@ -99,25 +115,32 @@ def rule_b(repo: str, head: str) -> list[str]:
     return reasons
 
 
-def rules_d_e(repo: str, pr: int, review: dict) -> list[str]:
+def rules_d_e(repo: str, pr: int, review: dict) -> tuple[list[str], set[int]]:
     run = RUN.search(review["body"])
     issue_comments = flat(gh_json(f"repos/{repo}/issues/{pr}/comments"))
     summary = next((c for c in issue_comments if is_bot(c.get("user")) and run and f"/actions/runs/{run.group(1)})" in c["body"]
                     and "Automatic review by" in c["body"]), None)
     if summary is None:
-        return ["d: the latest review has no summary comment to read its findings from"]
+        return ["d: the latest review has no summary comment to read its findings from"], set()
     posted = when(review["submitted_at"])
     listed = [(m.group(1), m.group(2).lower(), m.group(3)) for m in LISTED.finditer(summary["body"])]
     reasons = [f"d: the latest review lists {fid} ({sev}); a reply is not enough, the next review must drop it"
                for fid, sev, _ in listed if sev in BLOCKING]
     comments = flat(gh_json(f"repos/{repo}/pulls/{pr}/comments"))
+    accepted: set[int] = set()
     for fid, sev, rest in listed:
-        if sev not in BLOCKING and not answered(fid, rest, comments, issue_comments, posted):
+        if sev in BLOCKING:
+            continue
+        ok, root = answered(fid, rest, comments, issue_comments, posted)
+        if not ok:
             reasons.append(f"e: {fid} ({sev}) has no reply from a person after the latest review ({review['submitted_at']})")
-    return reasons
+        elif root is not None:
+            accepted.add(root)
+    return reasons, accepted
 
 
-def answered(fid: str, rest: str, comments: list, issue_comments: list, posted: datetime) -> bool:
+def answered(fid: str, rest: str, comments: list, issue_comments: list, posted: datetime) -> tuple[bool, int | None]:
+    """Whether rule e accepts the finding as answered, and the id of its comment when it has one."""
     link = COMMENT_LINK.search(rest)
     root = int(link.group(1)) if link else None
     if root is None:
@@ -125,14 +148,37 @@ def answered(fid: str, rest: str, comments: list, issue_comments: list, posted: 
         root = max(marked, key=lambda c: when(c["created_at"]))["id"] if marked else None
     by_person = [c for c in comments if not is_bot(c.get("user")) and c.get("in_reply_to_id") == root and root is not None]
     named = [c for c in issue_comments if not is_bot(c.get("user")) and re.search(rf"^[\s>*_-]*{re.escape(fid)}\b", c["body"] or "", re.M)]
-    return any(when(c["created_at"]) > posted for c in by_person + named)
+    return any(when(c["created_at"]) > posted for c in by_person + named), root
+
+
+def resolve_answered(repo: str, pr: int, accepted: set[int]) -> list[str]:
+    """Resolve the unresolved threads that open with a finding rule e accepted; the ids of the threads resolved.
+
+    The ruleset requires resolved threads, and an answered finding's thread stays open until someone resolves it.
+    Only a thread whose first comment is a bot finding (the marker) AND is one rule e accepted is touched: never a
+    thread of a finding that was not accepted, and never a person's thread.
+    """
+    owner, name = repo.split("/", 1)
+    pages = gh_json("graphql", "-f", f"query={THREADS}", "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"pr={pr}")
+    resolved = []
+    for page in pages:
+        for t in page["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]:
+            first = t["comments"]["nodes"][0]
+            if t["isResolved"] or first["databaseId"] not in accepted or not MARKER.search(first["body"] or ""):
+                continue
+            gh_run("graphql", "-f", f"query={RESOLVE}", "-F", f"thread={t['id']}")
+            resolved.append(t["id"])
+    return resolved
+
+
+def gh_run(*args: str) -> None:
+    p = subprocess.run(["gh", "api", *args], capture_output=True, text=True, check=False)
+    if p.returncode:
+        raise LookupFailed(f"gh api {args[-1]} failed: {p.stderr.strip() or p.stdout.strip()}")
 
 
 def merge(repo: str, pr: int, head: str, method: str) -> None:
-    p = subprocess.run(["gh", "api", "-X", "PUT", f"repos/{repo}/pulls/{pr}/merge", "-f", f"merge_method={method}",
-                        "-f", f"sha={head}"], capture_output=True, text=True, check=False)
-    if p.returncode:
-        raise LookupFailed(f"the merge call failed: {p.stderr.strip() or p.stdout.strip()}")
+    gh_run("-X", "PUT", f"repos/{repo}/pulls/{pr}/merge", "-f", f"merge_method={method}", "-f", f"sha={head}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -143,13 +189,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--method", default="squash", choices=("squash", "merge", "rebase"))
     args = ap.parse_args(argv)
     try:
-        reasons, head = check_rules(args.repo, args.pr)
+        reasons, head, accepted = check_rules(args.repo, args.pr)
         if reasons:
             for r in reasons:
                 print(f"refused: {r}")
             return 1
         print(f"ok: {args.repo}#{args.pr} passes every rule on {head[:7]}")
         if args.merge:
+            for thread in resolve_answered(args.repo, args.pr, accepted):
+                print(f"resolved the answered finding thread {thread}")
             merge(args.repo, args.pr, head, args.method)
             print(f"merged {args.repo}#{args.pr} ({args.method}) at {head[:7]}")
     except LookupFailed as exc:

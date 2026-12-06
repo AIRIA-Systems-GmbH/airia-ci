@@ -46,9 +46,23 @@ def person(cid, reply_to, at, login="tumma72", body="Fixed."):
             "body": body, "html_url": f"https://x/pull/7#discussion_r{cid}"}
 
 
+def thread(tid, first_id, resolved=False, marker=True):
+    body = "**minor** · F1\n\ntext" + ("\n\n<!-- airia-finding run=5 id=F1 file=a.py -->" if marker else "")
+    return {"id": tid, "isResolved": resolved, "comments": {"nodes": [{"databaseId": first_id, "body": body}]}}
+
+
+def thread_page(*nodes):
+    return {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": list(nodes)}}}}}
+
+
+F1, F2 = 4818363544, 4818387877  # the finding comments of Second-Memory-System#240
+
+
 class MergeGuard(unittest.TestCase):
-    def run_guard(self, d, *flags, merge=None):
+    def run_guard(self, d, *flags, merge=None, threads=None, resolve=None):
         rules = [
+            [r"mutation", resolve or {"json": {"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}}}],
+            [r"graphql", {"json": threads or [thread_page()]}],
             [r"pulls/7/reviews", {"json": [d["reviews"]]}],
             [r"pulls/7/comments", {"json": [d["comments"]]}],
             [r"issues/7/comments", {"json": [d["issue_comments"]]}],
@@ -261,6 +275,52 @@ class MergeGuard(unittest.TestCase):
         self.assertFalse([c for c in self.r.calls() if "pulls/7/merge" in " ".join(c["args"])])
         self.run_guard(opened("pr1094"))
         self.assertFalse([c for c in self.r.calls() if "pulls/7/merge" in " ".join(c["args"])])
+
+    def mutations(self):
+        return [c["args"] for c in self.r.calls() if any("resolveReviewThread" in a for a in c["args"])]
+
+    def test_merge_resolves_exactly_the_answered_finding_threads_before_it_merges(self):
+        pages = [thread_page(thread("T1", F1), thread("T-person", 7, marker=False)),
+                 thread_page(thread("T2", F2), thread("T-done", 8, resolved=True), thread("T-old", 99))]
+        code, out, _ = self.run_guard(opened("smem240"), "--merge", threads=pages)
+        self.assertEqual(code, 0)
+        self.assertEqual([next(a for a in m if a.startswith("thread=")) for m in self.mutations()], ["thread=T1", "thread=T2"])
+        order = ["merge" if "pulls/7/merge" in " ".join(c["args"]) else "resolve" if "resolveReviewThread" in " ".join(c["args"]) else ""
+                 for c in self.r.calls()]
+        self.assertEqual([o for o in order if o], ["resolve", "resolve", "merge"], "all resolved, then merged")
+        self.assertIn("resolved the answered finding thread T1", out)
+
+    def test_a_thread_is_left_alone_unless_it_is_a_finding_that_rule_e_accepted(self):
+        # T-quote has an accepted comment id but no marker (a person's thread); T-old is a finding the latest review
+        # does not list; T-done is already resolved.
+        pages = [thread_page(thread("T-quote", F1, marker=False), thread("T-old", 99), thread("T-done", F2, resolved=True))]
+        code, _, _ = self.run_guard(opened("smem240"), "--merge", threads=pages)
+        self.assertEqual((code, self.mutations()), (0, []))
+
+    def test_nothing_is_resolved_when_a_rule_refuses_or_when_not_merging(self):
+        d = opened("smem240")
+        d["comments"] = [c for c in d["comments"] if c["user"]["type"] == "Bot"]
+        code, _, _ = self.run_guard(d, "--merge", threads=[thread_page(thread("T1", F1))])
+        self.assertEqual(code, 1)
+        self.assertFalse([c for c in self.r.calls() if "graphql" in c["args"]], "a refused PR touches no thread")
+        self.run_guard(opened("smem240"))
+        self.assertFalse([c for c in self.r.calls() if "graphql" in c["args"]], "without --merge the guard only reads")
+
+    def test_a_finding_answered_by_an_issue_comment_has_its_thread_resolved_and_an_unlisted_one_not(self):
+        d = opened("smem240")
+        d["comments"] = [c for c in d["comments"] if c["user"]["type"] == "Bot"]
+        d["issue_comments"].append({"id": 1, "created_at": "2026-12-06T19:25:00Z", "user": {"login": "tumma72", "type": "User"},
+                                    "body": "F1: ok\nF2: ok"})
+        code, _, _ = self.run_guard(d, "--merge", threads=[thread_page(thread("T1", F1), thread("T-old", 99))])
+        self.assertEqual((code, len(self.mutations())), (0, 1))
+
+    def test_a_failed_resolve_stops_before_the_merge_and_exits_2(self):
+        code, out, err = self.run_guard(opened("smem240"), "--merge", threads=[thread_page(thread("T1", F1))],
+                                        resolve={"exit": 1, "stderr": "gh: Resource not accessible (HTTP 403)"})
+        self.assertEqual(code, 2)
+        self.assertIn("HTTP 403", err)
+        self.assertFalse([c for c in self.r.calls() if "pulls/7/merge" in " ".join(c["args"])])
+        self.assertNotIn("merged o/r#7", out)
 
     def test_a_failed_merge_call_exits_2(self):
         code, out, err = self.run_guard(opened("pr1094"), "--merge", merge={"exit": 1, "stderr": "gh: Base branch was modified (HTTP 409)"})
