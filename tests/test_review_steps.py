@@ -15,34 +15,15 @@ Run: python3 -m unittest discover -s tests
 
 from __future__ import annotations
 
-import contextlib
-import importlib.util
-import io
-import os
 import re
 import subprocess
 import unittest
-from unittest import mock
 
 import yaml
 from steps import ROOT, Runner, step
 
 WORKFLOW = ROOT / ".github/workflows/reusable-claude-review.yml"
 FOOTER = "_Automatic review by `claude-code-review.yml`"
-spec = importlib.util.spec_from_file_location("findings", ROOT / "scripts/findings.py")
-findings_py = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(findings_py)
-
-
-def finding(cid, fid="F1", path="a.py", user="Bot", reply_to=None) -> dict:
-    return {"id": cid, "user": {"type": user}, "in_reply_to_id": reply_to,
-            "html_url": f"https://github.com/o/r/pull/9#discussion_r{cid}",
-            "body": f"text\n<!-- airia-finding run=11 id={fid} file={path} -->"}
-
-
-def thread_doc(*resolved_ids) -> dict:
-    nodes = [{"isResolved": True, "comments": {"nodes": [{"databaseId": i}]}} for i in resolved_ids]
-    return {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": nodes}}}}}
 
 
 def review(run_id: int, comment_id: int = 7) -> dict:
@@ -56,7 +37,6 @@ class OnceAsksForARefreshOnlyOnARerunOfTheSameRun(unittest.TestCase):
 
     HEAD = "b" * 40
     STEP = "Skip if this PR already has its automatic review"
-    CAP = step(WORKFLOW, STEP)["env"]["REVIEW_CAP"]
 
     def once(self, comments, run_id="42", attempt="2", heads=None, head=HEAD, pr_head=None):
         # `heads` maps a review's run id to the PR head that run was for; a missing id is an unreadable run.
@@ -69,7 +49,7 @@ class OnceAsksForARefreshOnlyOnARerunOfTheSameRun(unittest.TestCase):
         if pr_head:
             rules.append([r"pulls/9( |$)", {"json": {"head": {"sha": pr_head}}}])
         r = Runner(self, rules)
-        p = r.run(WORKFLOW, self.STEP, PR="9", RUN_ID=run_id, ATTEMPT=attempt, HEAD_SHA=head, REVIEW_CAP=self.CAP)
+        p = r.run(WORKFLOW, self.STEP, PR="9", RUN_ID=run_id, ATTEMPT=attempt, HEAD_SHA=head)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.stdout = p.stdout + (r.summary.read_text() if r.summary.exists() else "")
         return r.outputs()
@@ -121,226 +101,111 @@ class OnceAsksForARefreshOnlyOnARerunOfTheSameRun(unittest.TestCase):
     def test_a_run_id_that_is_a_prefix_does_not_match(self):
         self.assertEqual(self.once([review(4200)], run_id="42", heads={4200: self.HEAD}), {"review": "false"})
 
-    def three_reviews(self, last_head):
+    def test_many_earlier_reviews_never_stop_a_new_head_being_reviewed(self):
+        # No cap (Andrea, 2026-12-07): a fourth, a tenth, any new head gets its review.
         old = "a" * 40
-        return ([review(39, comment_id=3), review(40, comment_id=5), review(41, comment_id=7)],
-                {39: old, 40: old, 41: last_head})
-
-    def test_the_cap_is_three(self):
-        # Andrea, 2026-10-21: the delegated-merge rule's three rounds, then a human.
-        self.assertEqual(self.CAP, "3")
-
-    def test_a_new_head_after_the_third_review_passes_capped_without_a_review(self):
-        # airia-ci#62 capped the reviews at three; airia-ci#70: the cap is not a human gate, so
-        # the check passes and hands the next step what its summary comment says. Until
-        # 2026-10-22 it failed, and four consumer PRs waited on Andrea that day.
-        comments, heads = self.three_reviews("c" * 40)
+        comments = [review(n, comment_id=n) for n in range(30, 40)]
+        heads = {n: old for n in range(30, 40)}
         self.assertEqual(self.once(comments, attempt="1", heads=heads),
-                         {"review": "false", "capped": "true", "head": self.HEAD, "count": "3", "bot": "3",
-                          "dispatched": "0", "cap": "3", "newest": "https://github.com/o/r/pull/9#c7"})
-        self.assertIn("::notice title=Automatic review cap reached::PR #9 already has 3 review rounds "
-                      "(3 automatic, 0 dispatched; the cap is 3)", self.stdout)
-        self.assertNotIn("::error", self.stdout)
+                         {"review": "true", "prior-comment-id": "39", "prior-head": old})
 
-    def test_a_capped_pr_without_the_event_head_reads_the_prs_head(self):
-        comments, heads = self.three_reviews("c" * 40)
-        self.assertEqual(self.once(comments, attempt="1", heads=heads, head="", pr_head=self.HEAD)["head"], self.HEAD)
-
-    def test_the_third_reviews_own_head_still_skips_green(self):
-        # ready_for_review on the head the third review covered: nothing new to review, nothing to escalate.
-        comments, heads = self.three_reviews(self.HEAD)
+    def test_the_head_the_last_review_covered_still_skips_and_its_run_still_refreshes(self):
+        comments = [review(n, comment_id=n) for n in (39, 40, 41)]
+        heads = {n: "a" * 40 for n in (39, 40)} | {41: self.HEAD}
         self.assertEqual(self.once(comments, attempt="1", heads=heads), {"review": "false"})
-
-    def test_a_rerun_of_the_third_reviewing_run_still_refreshes(self):
-        comments, heads = self.three_reviews(self.HEAD)
         self.assertEqual(self.once(comments, run_id="41", attempt="2", heads=heads),
-                         {"review": "false", "refresh": "true", "comment-id": "7"})
+                         {"review": "false", "refresh": "true", "comment-id": "41"})
 
-    def test_a_new_head_after_the_second_review_is_reviewed(self):
-        old = "a" * 40
-        comments = [review(40, comment_id=5), review(41, comment_id=7)]
-        self.assertEqual(self.once(comments, attempt="1", heads={40: old, 41: old}),
-                         {"review": "true", "prior-comment-id": "7", "prior-head": old})
+    def test_a_dispatched_reviews_marker_counts_for_nothing(self):
+        # airia-ci#145 counted these toward the cap; with no cap a marker neither caps nor stands for a review.
+        marker = {"id": 90, "author_association": "MEMBER", "html_url": "https://github.com/o/r/pull/9#c90",
+                  "user": {"login": "someone"},
+                  "body": f"Reviewed.\n<!-- airia-review kind=dispatched head={self.HEAD} -->\n"}
+        self.assertEqual(self.once([marker] * 3, attempt="1"), {"review": "true"})
 
     def test_someone_elses_comment_is_not_a_review(self):
         other = {**review(42), "user": {"login": "a-human"}}
         self.assertEqual(self.once([other]), {"review": "true"})
 
 
-class DispatchedReviewsCountTowardTheCap(OnceAsksForARefreshOnlyOnARerunOfTheSameRun):
-    """A marker comment from a write-access login is one review round toward the cap (airia-ci#145)."""
+class HoldTheReviewUntilEveryGateIsGreen(unittest.TestCase):
+    """No model call while a gate of the calling run is red or unfinished (Andrea, 2026-12-07).
 
-    def marker(self, assoc="MEMBER", head=None, kind="dispatched", cid=90, extra=""):
-        head = head or "a" * 40
-        return {"id": cid, "html_url": f"https://github.com/o/r/pull/9#c{cid}", "author_association": assoc,
-                "user": {"login": "someone"}, "body": f"Reviewed.\n{extra}<!-- airia-review kind={kind} head={head} -->\n"}
+    "It makes no sense to run a claude review if we already know any of the automated gates
+    fails, as we won't be able to merge anyway." A held review FAILS its check: a green one
+    would read as a pass on a head no review covered (merge_guard rules b and c refuse it).
+    """
 
-    def two_bot_reviews(self):
-        old = "a" * 40
-        return [review(40, comment_id=5), review(41, comment_id=7)], {40: old, 41: old}
+    STEP = "Hold the review until every other gate is green"
+    OWN = {"name": "claude-review / claude-review", "status": "in_progress", "conclusion": None}
 
-    def test_two_bot_reviews_and_a_members_marker_reach_the_cap(self):
-        comments, heads = self.two_bot_reviews()
-        out = self.once(comments + [self.marker("MEMBER")], attempt="1", heads=heads)
-        self.assertEqual(out, {"review": "false", "capped": "true", "head": self.HEAD, "count": "3", "bot": "2",
-                               "dispatched": "1", "cap": "3", "newest": "https://github.com/o/r/pull/9#c7"})
-        self.assertIn("(2 automatic, 1 dispatched; the cap is 3)", self.stdout)
+    def hold(self, *jobs, own=OWN, jobs_reply=None):
+        listing = {"total_count": len(jobs) + 1, "jobs": [*jobs, own]}
+        r = Runner(self, [[r"actions/runs/42/jobs", jobs_reply or {"json": listing}]])
+        p = r.run(WORKFLOW, self.STEP, RUN_ID="42")
+        self.stdout = p.stdout + (r.summary.read_text() if r.summary.exists() else "")
+        return p
 
-    def test_owner_and_collaborator_markers_count_too(self):
-        comments, heads = self.two_bot_reviews()
-        for assoc in ("OWNER", "COLLABORATOR"):
-            with self.subTest(assoc):
-                self.assertEqual(self.once(comments + [self.marker(assoc)], attempt="1", heads=heads)["capped"], "true")
+    @staticmethod
+    def job(name, conclusion="success", status="completed"):
+        return {"name": name, "status": status, "conclusion": conclusion}
 
-    def test_a_marker_from_a_non_writer_does_not_count(self):
-        # It could cap a PR early and let an unreviewed head pass.
-        comments, heads = self.two_bot_reviews()
-        for assoc in ("NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR"):
-            with self.subTest(assoc):
-                self.assertEqual(self.once(comments + [self.marker(assoc)], attempt="1", heads=heads),
-                                 {"review": "true", "prior-comment-id": "7", "prior-head": "a" * 40})
-
-    def test_a_marker_naming_the_current_head_does_not_skip_the_bots_review(self):
-        comments, heads = self.two_bot_reviews()
-        out = self.once(comments[:1] + [self.marker(head=self.HEAD)], attempt="1", heads={40: "a" * 40})
-        self.assertEqual(out, {"review": "true", "prior-comment-id": "5", "prior-head": "a" * 40})
-        # And with no bot review at all, the head is reviewed.
-        self.assertEqual(self.once([self.marker(head=self.HEAD)], attempt="1"), {"review": "true"})
-
-    def test_a_marker_never_triggers_a_refresh(self):
-        self.assertEqual(self.once([self.marker(cid=42)], run_id="42", attempt="2"), {"review": "true"})
-
-    def test_a_malformed_marker_is_ignored(self):
-        comments, heads = self.two_bot_reviews()
-        bad = {"short head": self.marker(head="abc123"), "no head": {**self.marker(), "body": "<!-- airia-review kind=dispatched -->"},
-               "long head": self.marker(head="a" * 41), "non-hex head": self.marker(head="g" * 40),
-               "not alone on its line": self.marker(extra="see ")}
-        for name, comment in bad.items():
-            with self.subTest(name):
-                self.assertEqual(self.once(comments + [comment], attempt="1", heads=heads)["review"], "true")
-
-    def test_any_kind_counts_and_one_comment_is_one_round(self):
-        comments, heads = self.two_bot_reviews()
-        self.assertEqual(self.once(comments + [self.marker(kind="security-audit")], attempt="1", heads=heads)["capped"], "true")
-        twice = {**self.marker(), "body": self.marker()["body"] * 2}
-        self.assertEqual(self.once(comments + [twice], attempt="1", heads=heads)["capped"], "true")
-        self.assertEqual(self.once(comments[:1] + [twice], attempt="1", heads={40: "a" * 40})["review"], "true")
-
-    def test_markers_alone_can_cap_a_pr(self):
-        markers = [self.marker(cid=90 + i) for i in range(3)]
-        out = self.once(markers, attempt="1")
-        self.assertEqual(out, {"review": "false", "capped": "true", "head": self.HEAD, "count": "3", "bot": "0",
-                               "dispatched": "3", "cap": "3", "newest": ""})
-        self.assertEqual(self.once(markers[:2], attempt="1"), {"review": "true"})
-
-    def test_the_third_bot_review_head_still_skips_with_markers_present(self):
-        comments, heads = self.three_reviews(self.HEAD)
-        self.assertEqual(self.once(comments + [self.marker()], attempt="1", heads=heads), {"review": "false"})
-
-
-class NoteTheReviewCap(unittest.TestCase):
-    """At the cap the PR gets one summary comment per head, never a fourth review (airia-ci#70)."""
-
-    STEP = "Note the review cap"
-    HEAD = "c" * 40
-    MARKER = f"<!-- airia-ci review-cap {HEAD} -->"
-
-    def note(self, comments, head=HEAD, pulls=(), threads=(), pulls_reply=None, count="3", bot="3", dispatched="0",
-             newest="https://github.com/o/r/pull/9#c7"):
-        r = Runner(self, [[r"issues/9/comments", {"json": comments}],
-                          [r"pulls/9/comments", pulls_reply or {"json": list(pulls)}],
-                          [r"graphql", {"json": thread_doc(*threads)}],
-                          [r"^pr comment 9 ", {"text": "https://github.com/o/r/pull/9#c9\n"}]])
-        p = r.run(WORKFLOW, self.STEP, PR="9", HEAD=head, COUNT=count, CAP="3", BOT=bot,
-                  DISPATCHED=dispatched, NEWEST=newest)
+    def test_every_other_gate_green_lets_the_review_run(self):
+        p = self.hold(self.job("unittest"), self.job("lint", "neutral"), self.job("coverage"))
         self.assertEqual(p.returncode, 0, p.stderr)
-        posts = [c for c in r.calls() if c["args"][:2] == ["pr", "comment"]]
-        return posts, p.stdout + (r.summary.read_text() if r.summary.exists() else "")
+        self.assertIn("Every other gate of run 42 is green", self.stdout)
+        self.assertNotIn("::error", self.stdout)
 
-    def test_the_first_capped_run_on_a_head_posts_the_summary(self):
-        posts, _ = self.note([review(41)])
-        self.assertEqual(len(posts), 1)
-        self.assertEqual(posts[0]["args"][:5], ["pr", "comment", "9", "--repo", "o/r"])
-        body = posts[0]["files"]["--body-file"]
-        self.assertIn("Review cap reached; no new automatic review.", body)
-        self.assertIn("3 review rounds (the cap is 3): 3 automatic and 0 dispatched", body)
-        self.assertIn("the newest automatic review https://github.com/o/r/pull/9#c7", body)
-        self.assertIn(f"`{self.HEAD}`", body)
-        self.assertIn("every finding in the reviews has a reply", body)
-        self.assertIn(self.MARKER, body)
-        # The once step counts any bot comment with the footer as a review: this one must never be review #4.
-        self.assertNotIn(FOOTER, body)
+    def test_a_skipped_gate_does_not_hold_the_review(self):
+        self.assertEqual(self.hold(self.job("unittest"), self.job("windows", "skipped")).returncode, 0)
 
-    def test_the_comment_says_how_many_rounds_were_bot_and_how_many_dispatched(self):
-        posts, _ = self.note([review(41)], count="3", bot="2", dispatched="1")
-        self.assertIn("3 review rounds (the cap is 3): 2 automatic and 1 dispatched", posts[0]["files"]["--body-file"])
+    def test_a_failed_gate_holds_the_review_with_an_error_and_a_failing_check(self):
+        p = self.hold(self.job("unittest", "failure"), self.job("lint"))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("::error title=Review held: a gate is not green::", self.stdout)
+        self.assertIn("Not green: unittest (failure).", self.stdout)
+        self.assertIn("gh run rerun 42 --failed", self.stdout)
 
-    def test_without_a_bot_review_there_is_no_newest_link(self):
-        posts, _ = self.note([], count="3", bot="0", dispatched="3", newest="")
-        body = posts[0]["files"]["--body-file"]
-        self.assertIn("0 automatic and 3 dispatched. Head", body)
-        self.assertNotIn("newest", body)
+    def test_a_cancelled_or_timed_out_gate_holds_the_review(self):
+        for conclusion in ("cancelled", "timed_out", "action_required", "stale", "startup_failure"):
+            with self.subTest(conclusion):
+                self.assertEqual(self.hold(self.job("unittest", conclusion)).returncode, 1)
 
-    def listed(self, **kw):
-        posts, _ = self.note([review(41)], **kw)
-        return posts[0]["files"]["--body-file"]
+    def test_a_gate_still_running_holds_the_review(self):
+        p = self.hold(self.job("unittest", None, "in_progress"), self.job("lint", None, "queued"))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("Not green: unittest (in_progress), lint (queued).", self.stdout)
 
-    def test_the_comment_says_there_are_no_open_findings(self):
-        self.assertIn("Findings still open (no reply, thread not resolved): none.", self.listed())
-
-    def test_the_comment_lists_each_open_finding_with_its_id_file_and_link(self):
-        body = self.listed(pulls=[finding(101, "F1", "src/a.py"), finding(102, "F2", "b.py")])
-        self.assertIn("Findings still open (no reply, thread not resolved):", body)
-        self.assertIn("- `F1` in `src/a.py`: https://github.com/o/r/pull/9#discussion_r101", body)
-        self.assertIn("- `F2` in `b.py`: https://github.com/o/r/pull/9#discussion_r102", body)
-        self.assertIn(self.MARKER, body)
-        self.assertNotIn(FOOTER, body)
-
-    def test_an_unreadable_listing_is_said_not_reported_as_none(self):
-        body = self.listed(pulls_reply={"exit": 1, "stderr": "HTTP 403"})
-        self.assertNotIn(": none.", body)
-        self.assertIn("could not be read just now", body)
-        self.assertIn("python3 scripts/findings.py --repo o/r --pr 9", body)
-
-    def test_the_cap_comment_and_scripts_findings_py_pick_the_same_findings(self):
-        # The cap step runs where scripts/ is not checked out, so its jq is a copy of findings.py's rule.
-        # Same fixtures through both: they must name the same ids.
-        replies = {"none open": ([], ()),
-                   "one open": ([finding(101, "F1")], ()),
-                   "replied": ([finding(101, "F1"), finding(102, "F2"), finding(103, "x", user="User", reply_to=101)], ()),
-                   "resolved": ([finding(101, "F1"), finding(102, "F2")], (101,)),
-                   "non-bot marker": ([finding(101, "F1", user="User"), finding(102, "F2")], ()),
-                   "no marker": ([{**finding(101), "body": "plain"}], ())}
-        for name, (pulls, resolved) in replies.items():
+    def test_the_review_job_itself_is_not_a_gate_whatever_the_callers_job_is_called(self):
+        # `ci / claude-review / claude-review` (the python gate) and a bare `claude-review` are this job.
+        for name in ("claude-review", "ci / claude-review / claude-review", "review / claude-review"):
             with self.subTest(name):
-                body = self.listed(pulls=pulls, threads=resolved)
-                from_cap = sorted(re.findall(r"^- `([^`]+)` in", body, re.M))
-                r = Runner(self, [[r"pulls/9/comments", {"json": [pulls]}],
-                                  [r"graphql", {"json": [thread_doc(*resolved)]}]])
-                out = io.StringIO()
-                with mock.patch.dict(os.environ, r.env()), contextlib.redirect_stdout(out):
-                    findings_py.main(["--repo", "o/r", "--pr", "9"])
-                from_script = sorted(line.split("\t")[0] for line in out.getvalue().splitlines() if "\t" in line)
-                self.assertEqual(from_cap, from_script)
-                self.assertEqual(from_cap, {"none open": [], "one open": ["F1"], "replied": ["F2"], "resolved": ["F2"],
-                                            "non-bot marker": ["F2"], "no marker": []}[name])
+                own = {"name": name, "status": "in_progress", "conclusion": None}
+                self.assertEqual(self.hold(self.job("gate"), own=own).returncode, 0)
 
-    def test_a_head_already_noted_is_not_noted_again(self):
-        # A re-run, ready_for_review or a re-opened PR on the same capped head: one comment, not one per run.
-        noted = {**review(41, comment_id=9), "body": "Review cap reached.\n" + self.MARKER}
-        posts, out = self.note([review(41), noted])
-        self.assertEqual(posts, [])
-        self.assertIn("already says so", out)
+    def test_a_job_that_merely_contains_the_name_is_a_gate(self):
+        self.assertEqual(self.hold(self.job("claude-review-docs", "failure")).returncode, 1)
 
-    def test_someone_quoting_the_marker_does_not_suppress_it(self):
-        quoted = {**review(41, comment_id=9), "user": {"login": "a-human"}, "body": self.MARKER}
-        posts, _ = self.note([review(41), quoted])
-        self.assertEqual(len(posts), 1)
+    def test_a_job_list_that_cannot_be_read_holds_the_review(self):
+        # Never reviewed on "could not tell".
+        p = self.hold(jobs_reply={"exit": 1, "stderr": "HTTP 403"})
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("::error title=Review held: the run's jobs could not be listed::", self.stdout)
 
-    def test_a_note_for_another_head_does_not_suppress_this_one(self):
-        other = {**review(41, comment_id=9), "body": "<!-- airia-ci review-cap " + "d" * 40 + " -->"}
-        posts, _ = self.note([review(41), other])
-        self.assertEqual(len(posts), 1)
+    def test_a_later_all_green_head_is_reviewed(self):
+        # The failed head is held; the next push runs the gates green and the review proceeds.
+        self.assertEqual(self.hold(self.job("unittest", "failure")).returncode, 1)
+        self.assertEqual(self.hold(self.job("unittest")).returncode, 0)
+
+    def test_the_hold_comes_first_and_no_later_step_can_run_after_it_fails(self):
+        # Every later step is skipped when the hold fails: any `always()` one also needs the once-step's output.
+        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["claude-review"]["steps"]
+        self.assertEqual(steps[0]["name"], self.STEP)
+        self.assertNotIn("continue-on-error", steps[0])
+        for st in steps[1:]:
+            cond = str(st.get("if", ""))
+            if "always()" in cond:
+                self.assertRegex(cond, r"steps\.(once|fallback)\.outputs\.", st["name"])
 
 
 class RequireTheCredential(unittest.TestCase):

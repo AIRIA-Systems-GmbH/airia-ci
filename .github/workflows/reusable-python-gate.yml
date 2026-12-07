@@ -88,8 +88,9 @@ name: AIRIA Python gate (shared)
 # stays never-docs except what `records-paths` names; workflows, tests, code and configuration are never records. A
 # debt ratchet or an empty `records-tests` turns it off.
 # Then the automatic Claude review, chained after `gate` and run even when it
-# is red (a red gate is review input). On a PR it never skips silently: no
-# Claude credential fails it with the reason.
+# is red, so that it holds itself and fails visibly: it reviews only when every
+# other gate is green. On a PR it never skips silently: no Claude credential
+# fails it with the reason.
 #
 # EXTRA JOBS. A called workflow cannot `needs:` the caller's jobs, so the
 # caller makes its call job wait for them and hands their results in:

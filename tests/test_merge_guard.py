@@ -254,6 +254,25 @@ class MergeGuard(unittest.TestCase):
         d["check_runs"][-1].update(conclusion="failure")
         self.assertEqual(len(self.reasons(self.run_guard(d)[1])), 2)
 
+    def test_a_head_whose_review_was_held_is_refused_on_both_the_check_and_the_missing_review(self):
+        # The review job fails when a gate is red (no review of that head). An older head's review does
+        # not carry over, and the guard has no allowance for an unreviewed head, round count or not.
+        d = opened("pr1094")
+        d["pr"]["head"]["sha"] = "f" * 40
+        for c in d["check_runs"]:
+            if "claude-review" in c["name"]:
+                c["conclusion"] = "failure"
+        code, out, _ = self.run_guard(d)
+        self.assertEqual(code, 1)
+        self.assertEqual([x[:2] for x in self.reasons(out)], ["b:", "b:", "c:"])
+
+    def test_a_held_review_that_reads_as_a_pass_is_still_refused_by_rule_c(self):
+        # Even a green claude-review check cannot merge a head the bot has not reviewed.
+        d = opened("pr1094")
+        d["pr"]["head"]["sha"] = "f" * 40
+        code, out, _ = self.run_guard(d)
+        self.assertEqual((code, [x[:2] for x in self.reasons(out)]), (1, ["c:"]))
+
     def test_every_reason_is_printed_not_only_the_first(self):
         d = opened("pr1086")
         d["pr"]["draft"] = True

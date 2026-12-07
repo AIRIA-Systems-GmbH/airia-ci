@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """scripts/findings.py against a fake `gh`.
 
-What these tests hold: "every bot finding has a reply" (the rule a PR at the
-review cap merges by, airia-ci#71) is answered by code, not by reading a thread:
+What these tests hold: "every bot finding has a reply" (airia-ci#71) is answered by code, not by reading a thread:
 a finding is open until a comment replies to it or its thread is resolved, only
 a Bot's marker makes a finding, every page is read, and a failed lookup is an
 error, never "none left".
