@@ -469,7 +469,7 @@ There is no cap on reviews (Andrea, 2026-12-07): every new head gets one. The ca
 
 **The review runs only when every other gate is green** (Andrea, 2026-12-07: "the claude review should catch what's beyond all gates green"). Before any model call the job lists the calling run's other jobs; if one failed, was cancelled, timed out or is still running (a skipped one does not count), the review is held: no Claude run, an error annotation naming the gate, and the *Claude Review* check **fails**, so the head reads as unreviewed. The merge guard refuses it anyway (rule b: the review check is red; rule c: the bot has no review of the head). Fix the gate and push, or re-run it (`gh run rerun <run-id> --failed` also re-runs the held review once the gate is green). A caller that does not `needs` its gates sees the review held whenever it starts first.
 
-Re-running the gate on the same commit (`gh run rerun --failed`) does not post a second review: it rewrites the existing review's gate-results section with the new attempt's results.
+Re-running the gate on the same commit (`gh run rerun --failed`) does not post a second review: once every other gate is green again (the hold comes first, so while one is red the review job stays failed and the table is left as it was), it rewrites the existing review's gate-results section with the new attempt's results.
 
 ## Run the framework bump plan (dry run)
 
