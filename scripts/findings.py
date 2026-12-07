@@ -10,13 +10,8 @@ Prints one line per open finding (id, file, link) and exits 1 if any is left,
 writes. It is open while no comment replies to it (`in_reply_to_id` is its id)
 and its thread is not resolved. Another user's comment that quotes the marker
 is not a finding. No model runs here: this is the check behind "every bot
-finding has a reply", the rule a PR at the review cap merges by (airia-ci#71,
-#73). Run it with a `gh` login that can read the PR; exit 2 means a lookup
+finding has a reply" (airia-ci#71, #73). Run it with a `gh` login that can read the PR; exit 2 means a lookup
 failed, which is never the same as "no findings left".
-
-reusable-claude-review.yml's cap comment lists the same findings with the same
-rule in jq, because that step runs in the caller's repository, where this file
-is not checked out; tests/test_review_steps.py holds the two to one answer.
 """
 
 from __future__ import annotations

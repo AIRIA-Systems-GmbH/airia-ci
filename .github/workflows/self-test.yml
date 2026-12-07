@@ -187,7 +187,8 @@ jobs:
 
   claude-review:
     # The automatic review, as a consumer wires it: last, after every gate,
-    # and also when one is red, because a red gate is review input. Never on a
+    # and also when one is red, so that it holds itself and fails with the red
+    # gate named (it reviews only when every other gate is green). Never on a
     # fork's PR: it would have no secret, and must not get one. Nor on
     # Dependabot's: its runs get no Actions secrets either, and a review that
     # can only fail for want of a token says nothing about the bump.
