@@ -40,8 +40,9 @@ name: Claude Code Review (shared)
 # Omitting CLAUDE_CODE_OAUTH_TOKEN_FALLBACK leaves one run on the primary token, as before.
 # The review authenticates only with the OAuth tokens (airia-ci#143). ANTHROPIC_API_KEY is
 # declared so a caller that still passes it is accepted, and it is ignored: it reaches no step.
-# `always()` because a red gate is review input: a bare `needs:` reports this
-# job SKIPPED the moment any gate reds, and a skipped review is invisible. The
+# `always()` because a bare `needs:` reports this job SKIPPED the moment any gate
+# reds, and a skipped review is invisible: with it the job runs, holds the review
+# and fails with the gate named (see ONLY WHEN EVERY OTHER GATE IS GREEN below). The
 # gate workflow's `pull_request` types must include `ready_for_review`, or a PR
 # opened as a draft is never reviewed.
 #
@@ -95,30 +96,33 @@ name: Claude Code Review (shared)
 # re-review is not a stateless re-roll, which manufactures an endless ping-pong
 # (AIRIA-framework PR #405 ran eight rounds that way): it gets the earlier
 # review as ci-results/previous-review.md and reports only what is new or
-# still open. Questions in between are `@claude`. After three automatic
-# reviews on one PR (airia-ci#62, Andrea 2026-10-21: the delegated-merge
-# rule's round cap) a newer head gets no fourth review. The check passes
-# with a notice, and the PR gets one comment per such head: "review cap
-# reached; no new automatic review" (airia-ci#70). The cap is not a human
-# gate (Andrea, 2026-10-22). The coordinator merges a capped PR when every
-# required check is green, every finding has a reply and the PR fits the
-# Roadmap. Until 2026-10-22 the check failed here and four consumer PRs
-# waited on Andrea. That comment has no review footer, so it is never
-# counted as a review. Every head counts and nothing resets the count; a new
-# PR from the same branch starts at zero.
+# still open. Questions in between are `@claude`.
 #
-# DISPATCHED REVIEWS COUNT TOWARD THE CAP (airia-ci#145). The cap is "3 review
-# rounds of any kind, bot or dispatched". A review this workflow did not write
-# posts one PR comment with the line
-# `<!-- airia-review kind=<kind> head=<40-char head sha> -->`; the first step adds
-# those comments to the bot's own reviews. Only a comment whose
-# author_association is OWNER, MEMBER or COLLABORATOR counts (anyone else's
-# marker could cap a PR early and let an unreviewed head pass), and a marker
-# without a 40-hex head= is ignored. The marker never means "this head was
-# reviewed": the once-per-head skip and the same-run refresh look at the bot's
-# own reviews only, so a dispatched review brings the cap closer and never
-# stops the bot reviewing a new head. The cap notice and comment say how many
-# rounds were automatic and how many dispatched.
+# NO CAP (Andrea, 2026-12-07). Every new head gets a review, however many came
+# before it. Until then a PR got at most three (airia-ci#62; #70 made the
+# check pass with a notice; #145 counted dispatched reviews toward it), to make
+# agents test locally before they push. Agents ran a couple of tests and pushed,
+# so the review became almost the only line of defence instead of the last one.
+# The cap leaves airia-ci until the new process is rolled out and statistically
+# shown to work. The first step still finds the newest automatic review, for the
+# once-per-head skip and the same-run refresh below. The `airia-review kind=...
+# head=...` marker comments that dispatched reviews post (airia-ci#145) no longer
+# count toward anything, and nothing reads them.
+#
+# ONLY WHEN EVERY OTHER GATE IS GREEN (Andrea, 2026-12-07): "It makes no sense to
+# run a claude review if we already know any of the automated gates fails, as we
+# won't be able to merge anyway. So the claude review should catch what's beyond
+# all gates green." The first step lists the calling run's other jobs and holds
+# the review, before any model call, when one of them failed, was cancelled, timed
+# out or is still running (a skipped job does not count). The held job FAILS, with
+# an error annotation naming the gate: a green check on a head no review read is
+# what the merge guard exists to refuse (scripts/merge_guard.py rules b and c: no
+# review of the head, no merge). The next head, or a re-run of the failed gates
+# (`gh run rerun <run-id> --failed` also re-runs this job once they are green),
+# is reviewed as usual. A caller's `needs` + `if: always()` keeps working: it is
+# what makes a red gate show here as "held" and not as an invisible skipped job.
+# A caller that does not `needs` its gates sees this job held whenever it starts
+# first.
 #
 # A RE-RUN REFRESHES, IT DOES NOT RE-REVIEW. When the earlier review was
 # written by this same run (`gh run rerun --failed` on the same commit, usually
@@ -174,8 +178,8 @@ name: Claude Code Review (shared)
 # missing or malformed. Before this, `claude-review` went
 # green having posted nothing on AIRIA-process PR #49 and Portfolio-Dashboard
 # PRs #26–#32, and a run asked to post for itself could still end without
-# doing so (Portfolio-Dashboard PR #36). The one green without a review is
-# the cap above, and that run posts its cap comment. Nor does it go green without the
+# doing so (Portfolio-Dashboard PR #36). The same-head skip is the one green
+# without a new review (the head has its review already). Nor does it go green without the
 # gate results: a run whose jobs could not be listed, or that has no finished
 # job, fails before Claude runs (airia-ci#24).
 # ─────────────────────────────────────────────────────────────────────────────
@@ -366,6 +370,33 @@ jobs:
 
     steps:
 
+      # Before any model call: the review reads what lies beyond green gates, so a
+      # run with a red or unfinished gate holds it (Andrea, 2026-12-07). This job
+      # is not in the list it reads: its own name ends in `claude-review`.
+      - name: Hold the review until every other gate is green
+        id: gates
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          if ! jobs="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name | test("(^| / )claude-review$") | not)
+                  | select(.conclusion != "skipped")
+                  | [.name, .status, (.conclusion // "")] | @tsv')"; then
+            echo "::error title=Review held: the run's jobs could not be listed::gh api exited non-zero, so whether every gate is green is unknown and no review ran. Re-run it with 'gh run rerun ${RUN_ID} --failed'."
+            exit 1
+          fi
+          held="$(awk -F'\t' '$2 != "completed" { print $1 " (" $2 ")"; next }
+                              $3 != "success" && $3 != "neutral" { print $1 " (" $3 ")" }' <<< "${jobs}")"
+          if [ -n "${held}" ]; then
+            list="$(paste -sd ',' - <<< "${held}" | sed 's/,/, /g')"
+            msg="No review of this head: not every other gate is green, and a PR with a red gate cannot merge anyway. Not green: ${list}. A new head, or a re-run of the failed gates (gh run rerun ${RUN_ID} --failed), is reviewed once they are green."
+            echo "::error title=Review held: a gate is not green::${msg}"
+            echo "${msg}" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "Every other gate of run ${RUN_ID} is green (or skipped): reviewing." | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Skip if this PR already has its automatic review
         id: once
         env:
@@ -374,7 +405,6 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           ATTEMPT: ${{ github.run_attempt }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          REVIEW_CAP: "3"
         run: |
           # Every automatic review, oldest first: its comment id, its URL and the
           # run its footer links (the closing paren keeps run 42 from matching 4200).
@@ -383,16 +413,7 @@ jobs:
             --jq '.[] | select(.user.login == "github-actions[bot]")
                       | select(.body | contains("_Automatic review by `claude-code-review.yml`"))
                       | [.id, .html_url, ([.body | scan("/actions/runs/([0-9]+)\\)")] | last // [""] | .[0])] | @tsv')"
-          # Dispatched reviews (airia-ci#145): a review that is not the bot's posts one PR
-          # comment with the line `<!-- airia-review kind=KIND head=SHA40 -->`. It counts
-          # toward the cap only, never as "this head was reviewed", and only from a login
-          # with write access: anyone else's marker could cap a PR early and let an
-          # unreviewed head pass. A marker without a 40-hex head is ignored.
-          dispatched="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" \
-            --jq '.[] | select(.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))
-                      | select(.body // "" | test("(^|\\n)<!-- airia-review kind=[^ ]+ head=[0-9a-fA-F]{40} -->\\s*(\\n|$)"))
-                      | .id' | wc -l | tr -d ' ')"
-          if [ -z "${reviews}" ] && [ "${dispatched}" -lt "${REVIEW_CAP}" ]; then
+          if [ -z "${reviews}" ]; then
             echo "review=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -418,98 +439,8 @@ jobs:
             echo "review=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # At most REVIEW_CAP automatic reviews per PR (airia-ci#62). The cap is
-          # not a human gate (airia-ci#70): no review, the check passes, and the
-          # next step notes the cap on the PR.
-          bot=0
-          if [ -n "${reviews}" ]; then
-            bot="$(wc -l <<< "${reviews}" | tr -d ' ')"
-          fi
-          count=$((bot + dispatched))
-          if [ "${count}" -ge "${REVIEW_CAP}" ]; then
-            newest_text=""
-            if [ -n "${url}" ]; then
-              newest_text=", the newest automatic review ${url}"
-            fi
-            msg="PR #${PR} already has ${count} review rounds (${bot} automatic, ${dispatched} dispatched; the cap is ${REVIEW_CAP})${newest_text}: no new automatic review of ${head:-this head}. To review again, close this PR and open a new one from the same branch."
-            echo "::notice title=Automatic review cap reached::${msg}"
-            echo "${msg}" >> "$GITHUB_STEP_SUMMARY"
-            { echo "review=false"; echo "capped=true"; echo "head=${head}"; echo "count=${count}"; echo "bot=${bot}"; echo "dispatched=${dispatched}"; echo "cap=${REVIEW_CAP}"; echo "newest=${url}"; } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           echo "The automatic review ${url} covered ${reviewed:-an unknown head}, not ${head:-this head}: reviewing again." | tee -a "$GITHUB_STEP_SUMMARY"
           { echo "review=true"; echo "prior-comment-id=${comment_id}"; echo "prior-head=${reviewed:-unknown}"; } >> "$GITHUB_OUTPUT"
-
-      # One comment per capped head, so the PR says why no review came. A
-      # re-run, ready_for_review or a re-opened PR on the same head finds its
-      # marker and posts nothing. The marker counts only in this job's own
-      # comments. The comment has no review footer, so the step above never
-      # counts it as a review.
-      - name: Note the review cap
-        if: steps.once.outputs.capped == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR: ${{ inputs.pr-number }}
-          HEAD: ${{ steps.once.outputs.head }}
-          COUNT: ${{ steps.once.outputs.count }}
-          CAP: ${{ steps.once.outputs.cap }}
-          BOT: ${{ steps.once.outputs.bot }}
-          DISPATCHED: ${{ steps.once.outputs.dispatched }}
-          NEWEST: ${{ steps.once.outputs.newest }}
-        run: |
-          marker="<!-- airia-ci review-cap ${HEAD:-unknown} -->"
-          ours="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" \
-            --jq '.[] | select(.user.login == "github-actions[bot]") | .body')"
-          if grep -qF -- "${marker}" <<< "${ours}"; then
-            echo "PR #${PR} already says so for ${HEAD:-this head}." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          # The findings still open: a Bot's review comment with the airia-finding marker, no reply
-          # to it and its thread not resolved. scripts/findings.py applies the same rule (it is not
-          # checked out in a caller's repository, so this is the jq copy; tests/test_review_steps.py
-          # holds the two to the same ids). A failed read is said, never reported as "none".
-          # shellcheck disable=SC2016  # the $names are GraphQL variables, literal text for gh
-          threads='query($owner: String!, $name: String!, $pr: Int!, $endCursor: String) {
-            repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
-              reviewThreads(first: 100, after: $endCursor) {
-                nodes { isResolved comments(first: 100) { nodes { databaseId } } }
-                pageInfo { hasNextPage endCursor } } } } }'
-          open_text=""
-          if raw="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/comments" --jq '.[]')" \
-             && comments="$(jq -cs . <<< "${raw}")" \
-             && raw="$(gh api graphql --paginate -f query="${threads}" -F owner="${GITHUB_REPOSITORY%/*}" \
-                  -F name="${GITHUB_REPOSITORY#*/}" -F pr="${PR}" \
-                  --jq '.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved) | .comments.nodes[].databaseId')" \
-             && resolved="$(jq -cs . <<< "${raw}")" \
-             && open_text="$(jq -r --argjson resolved "${resolved}" '
-                  [.[] | .in_reply_to_id // empty] as $replied
-                  | .[] | . as $c | select(.user.type == "Bot")
-                  | (.body // "" | capture("<!-- airia-finding run=[0-9]+ id=(?<id>\\S+) file=(?<file>\\S+) -->")?) as $m
-                  | select($m != null and ([$c.id] | inside($replied + $resolved) | not))
-                  | "- `\($m.id)` in `\($m.file)`: \($c.html_url)"' <<< "${comments}")"; then
-            if [ -z "${open_text}" ]; then
-              open_text="Findings still open (no reply, thread not resolved): none."
-            else
-              open_text="$(printf 'Findings still open (no reply, thread not resolved):\n\n%s' "${open_text}")"
-            fi
-          else
-            open_text="The open findings could not be read just now; \`python3 scripts/findings.py --repo ${GITHUB_REPOSITORY} --pr ${PR}\` lists them."
-          fi
-          newest_text=""
-          if [ -n "${NEWEST}" ]; then
-            newest_text=", the newest automatic review ${NEWEST}"
-          fi
-          body="${RUNNER_TEMP}/claude-review-cap.md"
-          cat > "${body}" <<EOF
-          **Review cap reached; no new automatic review.** This PR already has ${COUNT} review rounds (the cap is ${CAP}): ${BOT} automatic and ${DISPATCHED} dispatched${newest_text}. Head \`${HEAD:-unknown}\` was not reviewed, and Claude Review passes anyway: the cap is not a human gate (airia-ci#70).
-
-          Merge when every required check is green, every finding in the reviews has a reply on this PR, and the change fits the Roadmap. Questions go to \`@claude\`. For another automatic review, close this PR and open a new one from the same branch.
-
-          ${open_text}
-
-          ${marker}
-          EOF
-          gh pr comment "${PR}" --repo "${GITHUB_REPOSITORY}" --body-file "${body}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # Without it the only symptom is claude-code-action's "Environment variable
       # validation failed" and the post step's advice to retry with `@claude`,

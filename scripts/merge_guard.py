@@ -20,7 +20,11 @@ after all pass, and the `sha` pins the merge to the head it checked.
      issue comment that starts a line with its id (`F1: ...`), posted AFTER that review. A reply that
      predates a re-raise does not count, and a resolved thread is not a reply
      (an agent can resolve its own): this is stricter than findings.py, which
-     is the rule a PR at the review cap merges by (airia-ci#71).
+     counts a resolved thread as answered.
+
+There is no allowance for an unreviewed head: a head without the bot's review
+fails rule c, and one whose review was held (the review job fails when a gate is
+not green) fails rule b as well. The review has no round cap (Andrea, 2026-12-07).
 
 No model runs here. Why it exists: PRs merged seconds after a review that still
 listed a finding nobody had read (AIRIA-process#1086, Second-Memory-System#240).
