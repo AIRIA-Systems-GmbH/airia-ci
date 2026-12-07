@@ -230,6 +230,40 @@ class MergeGuard(unittest.TestCase):
             code, out, _ = self.run_guard(d)
             self.assertEqual((code, self.reasons(out)), (1, [expected]))
 
+    def test_a_cancelled_run_superseded_by_a_later_completed_run_of_the_same_check_passes(self):
+        # A push that cancels a run and starts a new one on the same head: the old cancelled run stays listed.
+        d = opened("pr1094")
+        d["check_runs"] += [{"name": "lint", "status": "completed", "conclusion": "cancelled",
+                             "started_at": "2026-12-07T19:50:00Z"},
+                            {"name": "lint", "status": "completed", "conclusion": "success",
+                             "started_at": "2026-12-07T20:05:00Z"}]
+        self.assertEqual(self.run_guard(d)[0], 0)
+
+    def test_a_cancelled_run_with_no_later_run_is_refused(self):
+        d = opened("pr1094")
+        d["check_runs"].append({"name": "lint", "status": "completed", "conclusion": "cancelled",
+                                "started_at": "2026-12-07T19:50:00Z"})
+        code, out, _ = self.run_guard(d)
+        self.assertEqual((code, self.reasons(out)), (1, ["b: lint is cancelled"]))
+
+    def test_a_failure_followed_by_a_later_success_is_still_refused(self):
+        d = opened("pr1094")
+        d["check_runs"] += [{"name": "lint", "status": "completed", "conclusion": "failure",
+                             "started_at": "2026-12-07T19:50:00Z"},
+                            {"name": "lint", "status": "completed", "conclusion": "success",
+                             "started_at": "2026-12-07T20:05:00Z"}]
+        code, out, _ = self.run_guard(d)
+        self.assertEqual((code, self.reasons(out)), (1, ["b: lint is failure"]))
+
+    def test_a_cancelled_run_is_not_superseded_by_a_later_run_still_in_progress(self):
+        d = opened("pr1094")
+        d["check_runs"] += [{"name": "lint", "status": "completed", "conclusion": "cancelled",
+                             "started_at": "2026-12-07T19:50:00Z"},
+                            {"name": "lint", "status": "in_progress", "conclusion": None,
+                             "started_at": "2026-12-07T20:05:00Z"}]
+        code, out, _ = self.run_guard(d)
+        self.assertEqual((code, self.reasons(out)), (1, ["b: lint is cancelled", "b: lint is in_progress"]))
+
     def test_skipped_and_neutral_checks_pass(self):
         d = opened("pr1094")
         d["check_runs"] += [{"name": "docs", "status": "completed", "conclusion": "skipped"},

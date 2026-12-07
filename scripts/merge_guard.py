@@ -15,7 +15,9 @@ thread that is not a bot finding, is left alone), then merges by
   a. The PR is open, not a draft, and mergeable.
   b. Every check run and status on the head is success, skipped or neutral
      (none pending), and a check whose name contains `claude-review` exists and
-     succeeded.
+     succeeded. A cancelled check run is ignored only when a later run of the same
+     name on the head has completed (a push that superseded it); no other
+     conclusion is ignored.
   c. The bot's latest review (`Automatic review of `<sha>``) is for the head.
   d. That review's summary lists no blocker, major or critical finding. A reply
      does not answer one: the next review has to drop it.
@@ -109,9 +111,20 @@ def rule_a(info: dict) -> list[str]:
     return reasons
 
 
+def superseded(run: dict, runs: list[dict]) -> bool:
+    """A cancelled run that a later run of the same check on the head has replaced: another run with its name
+    started after it and has completed. Only a cancelled run qualifies; a failure, timeout, action_required or
+    in-progress run stays refused even when a later one exists."""
+    if run["conclusion"] != "cancelled" or not run.get("started_at"):
+        return False
+    return any(o is not run and o["name"] == run["name"] and o["status"] == "completed" and o.get("started_at")
+               and when(o["started_at"]) > when(run["started_at"]) for o in runs)
+
+
 def rule_b(repo: str, head: str) -> list[str]:
     runs = [r for page in gh_json(f"repos/{repo}/commits/{head}/check-runs") for r in page["check_runs"]]
     statuses = gh_json(f"repos/{repo}/commits/{head}/status")[0].get("statuses") or []
+    runs = [r for r in runs if not superseded(r, runs)]
     seen = [(r["name"], r["conclusion"] if r["status"] == "completed" else r["status"]) for r in runs]
     seen += [(s["context"], s["state"]) for s in statuses]
     reasons = [f"b: {name} is {state}" for name, state in seen if state not in PASSING]
