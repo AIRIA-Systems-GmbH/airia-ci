@@ -1,0 +1,362 @@
+# SPDX-FileCopyrightText: 2026 AIRIA Systems GmbH
+# SPDX-License-Identifier: Apache-2.0
+"""runners/ci-timing-report.py: the weekly CI timing report.
+
+What these tests hold, and why it matters: the report decides which CI work gets fixed, so a number
+must never come from a partial listing (a truncated listing and a gh error fail loudly); the shared
+API budget is spent once (a cache hit makes no call; a settled day is listed once; the budget floors
+stop the run); the definitions are the ones the report prints (queue vs execution, PR CI time with
+and without the review job, only all-success heads, skipped jobs and the responder in no figure,
+host slowdown, the headline on the slowest host); and the trend is computed from the previous week.
+
+The API is a fake `fetch` serving tests/fixtures/ci_timing (made-up repos and runner names).
+
+Run: python3 -m unittest tests.test_ci_timing_report
+"""
+
+from __future__ import annotations
+
+import datetime
+import importlib.util
+import io
+import json
+import os
+import pathlib
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+from urllib.parse import parse_qs, urlparse
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+FIXTURES = ROOT / "tests/fixtures/ci_timing"
+HOSTS = "alpha=host-a beta=host-b"
+REPO = "example-org/widgets"
+IDLE = "example-org/idle"
+TODAY = datetime.date(2026, 12, 11)
+END = datetime.date(2026, 12, 10)
+
+spec = importlib.util.spec_from_file_location("ci_timing_report", ROOT / "runners/ci-timing-report.py")
+ctr = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ctr)
+
+
+def load(name):
+    return json.loads((FIXTURES / name).read_text())
+
+
+class FakeApi:
+    """A fake `gh api`: the fixture runs and jobs behind the same paths and paging the real API has."""
+
+    def __init__(self, remaining=5000, page_cap=100, runs=None, drop_last=False, rate_after=None):
+        self.runs = runs if runs is not None else load("runs.json")
+        self.jobs = load("jobs.json")
+        self.remaining = remaining
+        self.rate_after = rate_after  # (calls, remaining): the budget other lanes leave after N calls
+        self.page_cap = page_cap
+        self.drop_last = drop_last
+        self.paths = []
+
+    def __call__(self, path):
+        if path == "rate_limit":
+            if self.rate_after and len(self.paths) >= self.rate_after[0]:
+                return {"resources": {"core": {"remaining": self.rate_after[1]}}}
+            return {"resources": {"core": {"remaining": self.remaining}}}
+        self.paths.append(path)
+        url = urlparse(path)
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        parts = url.path.split("/")
+        if parts[0] == "orgs":
+            return [{"full_name": r, "archived": False} for r in self.runs] + [{"full_name": "example-org/old", "archived": True}]
+        repo = "/".join(parts[1:3])
+        if parts[-1] == "jobs":
+            run_id = parts[5]
+            self_jobs = self.jobs[run_id]
+            return self.page(q, "jobs", self_jobs)
+        runs = [r for r in self.runs[repo] if self.match(r["created_at"], q["created"])]
+        return self.page(q, "workflow_runs", runs)
+
+    @staticmethod
+    def match(created, spec):
+        if spec.startswith(">="):
+            return created[:10] >= spec[2:]
+        if ".." in spec:
+            lo, hi = spec.split("..")
+            return lo <= created <= hi
+        return created[:10] == spec
+
+    def page(self, q, key, items):
+        size = min(int(q.get("per_page", 30)), self.page_cap)
+        page = int(q.get("page", 1))
+        got = items[(page - 1) * size : page * size]
+        if self.drop_last and got and page * size >= len(items):
+            got = got[:-1]
+        return {"total_count": len(items), key: got}
+
+    def calls_to(self, needle):
+        return [p for p in self.paths if needle in p]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cache = ctr.Cache(os.path.join(self.tmp.name, "cache"))
+        self.state = os.path.join(self.tmp.name, "state")
+        self.hosts = ctr.parse_hosts(HOSTS)
+
+    def report(self, api=None, repos=(REPO, IDLE)):
+        api = api or FakeApi()
+        client = ctr.Client(api)
+        client.start()
+        rep = ctr.build_report(client, self.cache, self.state, list(repos), self.hosts, END, 7, TODAY)
+        return rep, api, client
+
+
+class Collection(Base):
+    def test_truncated_listing_fails_loudly(self):
+        """A listing that returns fewer runs than total_count would understate the week: refuse it."""
+        with self.assertRaisesRegex(ctr.Fatal, "fetched .* but total_count is"):
+            self.report(FakeApi(drop_last=True))
+
+    def test_listing_is_paged_to_total_count(self):
+        rep, api, _ = self.report(FakeApi(page_cap=1))
+        self.assertEqual(rep["metrics"]["runs_success_n"], 3)
+        self.assertTrue(any("page=2" in p for p in api.calls_to("created=2026-12-08")))
+
+    def test_gh_error_fails_loudly_with_command_and_stderr(self):
+        done = subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="HTTP 502 bad gateway")
+        with mock.patch.object(subprocess, "run", return_value=done), self.assertRaises(ctr.Fatal) as cm:
+            ctr.gh_fetch("repos/x/y/actions/runs")
+        self.assertIn("gh api repos/x/y/actions/runs", str(cm.exception))
+        self.assertIn("HTTP 502 bad gateway", str(cm.exception))
+
+    def test_json_error_fails_loudly(self):
+        done = subprocess.CompletedProcess(["gh"], 0, stdout="<html>", stderr="")
+        with mock.patch.object(subprocess, "run", return_value=done), self.assertRaisesRegex(ctr.Fatal, "invalid JSON"):
+            ctr.gh_fetch("repos/x/y/actions/runs")
+
+    def test_main_exits_non_zero_on_gh_error(self):
+        def broken(path):
+            if path == "rate_limit":
+                return {"resources": {"core": {"remaining": 5000}}}
+            raise ctr.Fatal(f"gh api {path} failed (1): boom")
+
+        env = {"CI_TIMING_CACHE": self.cache.root, "CI_TIMING_STATE": self.state, "CI_RUNNER_HOSTS": HOSTS}
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(ctr, "utc_today", return_value=TODAY),
+            self.assertRaises(SystemExit) as cm,
+        ):
+            ctr.main(["--end", "2026-12-10", "--repos", REPO], fetch=broken)
+        self.assertIn("boom", str(cm.exception))
+
+    def test_a_day_over_the_query_limit_is_split_into_hours(self):
+        with mock.patch.object(ctr, "MAX_QUERY", 3):
+            runs = ctr.fetch_day(ctr.Client(FakeApi()), REPO, datetime.date(2026, 12, 8))
+        self.assertEqual(len(runs), 6)  # all six runs of the day, equal to the day's total_count
+        api = FakeApi()
+        with mock.patch.object(ctr, "MAX_QUERY", 3):
+            ctr.fetch_day(ctr.Client(api), REPO, datetime.date(2026, 12, 8))
+        self.assertEqual(len(api.calls_to("T10:00:00Z..")) + len(api.calls_to("T11:00:00Z..")), 2)
+
+    def test_a_cache_hit_makes_no_call(self):
+        self.report()
+        api = FakeApi()
+        self.report(api)
+        self.assertEqual(api.calls_to("/jobs"), [], "a completed run's jobs never change: no second call")
+        self.assertEqual(api.calls_to("created=2026-12-08"), [], "a day older than 2 days is listed once")
+        self.assertTrue(api.calls_to("created=2026-12-09"), "yesterday may still change: listed again")
+
+    def test_a_day_inside_the_last_two_days_is_not_cached(self):
+        self.report()
+        self.assertFalse(self.cache.has(ctr.day_rel(REPO, datetime.date(2026, 12, 9))))
+        self.assertTrue(self.cache.has(ctr.day_rel(REPO, datetime.date(2026, 12, 8))))
+
+    def test_responder_and_skipped_runs_cost_no_jobs_call(self):
+        _, api, _ = self.report()
+        fetched = {p.split("/")[5] for p in api.calls_to("/jobs")}
+        self.assertEqual(fetched, {"1", "2", "3", "4", "5"})  # not 6 (Claude Code), not 7 (skipped)
+
+    def test_a_repository_without_runs_costs_one_call_and_is_skipped(self):
+        rep, api, _ = self.report()
+        self.assertEqual(rep["skipped_repos"], [IDLE])
+        self.assertEqual(len(api.calls_to(IDLE)), 1)
+
+    def test_corrupt_cache_is_an_error_not_a_miss(self):
+        self.cache.write("jobs/x.json", {})
+        with open(self.cache.path("jobs/x.json"), "w") as f:
+            f.write("{")
+        with self.assertRaisesRegex(ctr.Fatal, "corrupt cache"):
+            self.cache.read("jobs/x.json")
+
+
+class Budget(Base):
+    def test_refuses_to_start_below_the_floor(self):
+        with self.assertRaisesRegex(ctr.BudgetStop, "refusing to start"):
+            ctr.Client(FakeApi(remaining=1499)).start()
+
+    def test_stops_cleanly_below_500_and_keeps_the_cache(self):
+        api = FakeApi(rate_after=(3, 400))
+        client = ctr.Client(api, resync=2)
+        client.start()
+        with self.assertRaisesRegex(ctr.BudgetStop, "run again later"):
+            ctr.collect(client, self.cache, [REPO], ctr.window_days(END, 7), [], TODAY, jobs_workers=1)
+        self.assertTrue(self.cache.has(ctr.day_rel(REPO, datetime.date(2026, 12, 4))))
+
+    def test_dry_run_prints_cost_from_the_cache_state(self):
+        env = {"CI_TIMING_CACHE": self.cache.root, "CI_TIMING_STATE": self.state}
+        args = ["--dry-run-budget", "--end", "2026-12-10", "--repos", REPO]
+
+        def run():
+            out = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, env),
+                mock.patch.object(ctr, "utc_today", return_value=TODAY),
+                redirect_stdout(out),
+            ):
+                self.assertEqual(ctr.main(args, fetch=FakeApi()), 0)
+            return out.getvalue()
+
+        cold = run()
+        self.report()
+        warm = run()
+        self.assertIn("7 uncached days", cold)
+        self.assertIn("2 uncached days", warm)  # only yesterday and today stay uncached
+        self.assertIn("0 jobs calls known", warm)
+        self.assertIn("API calls left: 5000", warm)
+
+
+class Definitions(Base):
+    def setUp(self):
+        super().setUp()
+        self.rep, self.api, _ = self.report()
+
+    def head(self, sha):
+        return next(h for h in self.rep["heads"] if h["head"] == sha[:10])
+
+    def test_queue_wait_and_execution_are_split_per_job(self):
+        top = {(r["workflow"], r["job"]): r for r in self.rep["top_jobs_by_total_minutes"]}
+        lint = top[("CI", "lint")]  # run 1: queued 60 s, ran 120 s; run 3: queued 10 s, ran 90 s
+        self.assertEqual(lint["n"], 2)
+        self.assertAlmostEqual(lint["queue"]["median"], (1.0 + 10 / 60) / 2)
+        self.assertAlmostEqual(lint["exec"]["median"], (2.0 + 1.5) / 2)
+        self.assertAlmostEqual(lint["total_minutes"], 3.5)
+
+    def test_pr_ci_time_with_and_without_the_review_job(self):
+        a = self.head("a" * 12)  # created 10:00:00; review ends 10:20:00, last other job 10:15:40
+        self.assertAlmostEqual(a["with_review"], 20.0)
+        self.assertAlmostEqual(a["without_review"], 15 + 40 / 60)
+
+    def test_only_all_success_heads_count(self):
+        shas = {h["head"] for h in self.rep["heads"]}
+        self.assertEqual(shas, {"a" * 10, "b" * 10})  # c failed, d was cancelled, f was skipped
+        self.assertEqual(self.rep["metrics"]["heads_n"], 2)
+
+    def test_failed_and_superseded_runs_are_counted_apart_with_their_minutes(self):
+        by_kind = {b["kind"]: b for b in self.rep["not_successful"]}
+        self.assertEqual(by_kind["failed"]["runs"], 1)
+        self.assertAlmostEqual(by_kind["failed"]["minutes"], 5.0)
+        self.assertEqual(by_kind["superseded"]["runs"], 1)  # cancelled, a later run of the branch exists
+        self.assertAlmostEqual(by_kind["superseded"]["minutes"], 55 / 60)
+        self.assertNotIn("cancelled", by_kind)
+
+    def test_skipped_jobs_and_the_responder_are_in_no_statistic(self):
+        jobs = {r["job"] for r in self.rep["top_jobs_by_total_minutes"]}
+        self.assertNotIn("deploy", jobs)
+        self.assertEqual(self.rep["hosts"]["host-a"]["jobs"] + self.rep["hosts"]["host-b"]["jobs"], 6)
+        self.assertEqual(self.rep["metrics"]["runs_success_n"], 3)  # run 6 (Claude Code) is not a run of the PR
+
+    def test_run_duration_uses_run_started_at_to_updated_at(self):
+        self.assertAlmostEqual(self.rep["metrics"]["run_duration_median"], 15 + 10 / 60)
+
+    def test_the_critical_job_is_the_last_non_review_job_and_names_the_host(self):
+        self.assertEqual(self.head("a" * 12)["host"], "host-b")
+        self.assertEqual(self.head("b" * 12)["host"], "host-a")
+        crit = {r["job"]: r for r in self.rep["top_jobs_on_critical_path"]}
+        self.assertEqual(crit["test"]["critical_in_heads"], 2)
+
+    def test_host_slowdown_is_the_ratio_to_the_fastest_hosts_median(self):
+        # CI/test ran 15 min on host-b (beta-1) and 10 min on host-a (alpha-2)
+        self.assertAlmostEqual(self.rep["hosts"]["host-b"]["slowdown_median"], 1.5)
+        self.assertAlmostEqual(self.rep["hosts"]["host-a"]["slowdown_median"], 1.0)
+        self.assertEqual(self.rep["hosts"]["host-b"]["slowdown_n"], 1)
+
+    def test_headline_is_on_the_slowest_host_and_all_heads_is_reported_too(self):
+        h = self.rep["headline"]
+        self.assertEqual(h["host"], "host-b")
+        self.assertEqual(h["slowest_host"]["n"], 1)
+        self.assertAlmostEqual(h["slowest_host"]["median"], 15 + 40 / 60)
+        self.assertEqual(h["all_heads"]["n"], 2)
+        self.assertAlmostEqual(h["all_heads"]["median"], (15 + 40 / 60 + 10 + 40 / 60) / 2)
+
+    def test_steps_are_ranked_by_total_minutes(self):
+        top = self.rep["top_steps_by_total_minutes"][0]
+        self.assertEqual((top["job"], top["step"]), ("test", "Run tests"))
+        self.assertEqual(top["n"], 2)
+
+    def test_the_report_text_starts_with_the_definitions(self):
+        md = ctr.render(self.rep)
+        self.assertLess(md.index("## Definitions"), md.index("## Headline"))
+        self.assertIn("queue wait of a job = started_at - created_at", md)
+
+
+class Trend(Base):
+    def test_without_a_previous_summary_the_previous_week_is_recomputed_at_run_level(self):
+        rep, api, _ = self.report()
+        rows = {r["metric"]: r for r in rep["trend"]["rows"]}
+        self.assertIn("run level", rep["trend"]["source"])
+        # previous week: one run of 20 min 0 s, created 10 s before it started; this week's median is 15 min 10 s
+        self.assertAlmostEqual(rows["run_duration_median"]["delta"], (15 + 10 / 60) - 20.0)
+        self.assertAlmostEqual(rows["pr_ci_runlevel_median"]["previous"], 20 + 10 / 60)
+        self.assertTrue(api.calls_to("created=2026-12-02"))
+
+    def test_a_previous_week_summary_drives_every_metric_and_saves_the_calls(self):
+        prev = {"week": "2026-W49", "metrics": {"run_duration_median": 20.0, "headline_median": 18.0, "queue_median": 0.5,
+                                                "pr_ci_with_review_median": 25.0, "pr_ci_without_review_median": 20.0}}
+        os.makedirs(os.path.join(self.state, "weeks"))
+        with open(os.path.join(self.state, "weeks", "2026-W49.json"), "w") as f:
+            json.dump(prev, f)
+        rep, api, _ = self.report()
+        rows = {r["metric"]: r for r in rep["trend"]["rows"]}
+        self.assertIn("2026-W49.json", rep["trend"]["source"])
+        self.assertAlmostEqual(rows["headline_median"]["delta"], (15 + 40 / 60) - 18.0)
+        self.assertAlmostEqual(rows["pr_ci_with_review_median"]["delta"], (20.0 + 10 + 40 / 60) / 2 - 25.0)
+        self.assertEqual(api.calls_to("created=2026-12-02"), [], "the previous window is not listed again")
+
+    def test_main_writes_the_report_files_and_this_weeks_summary(self):
+        env = {"CI_TIMING_CACHE": self.cache.root, "CI_TIMING_STATE": self.state, "CI_RUNNER_HOSTS": HOSTS,
+               "CI_TIMING_REPOS": f"{REPO} {IDLE}"}
+        out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(ctr, "utc_today", return_value=TODAY),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(ctr.main(["--end", "2026-12-10"], fetch=FakeApi()), 0)
+        self.assertIn("report-2026-12-10.md", out.getvalue())
+        self.assertIn("API calls spent:", out.getvalue())
+        data = json.loads(pathlib.Path(self.state, "report-2026-12-10.json").read_text())
+        self.assertEqual(data["headline"]["host"], "host-b")
+        week = json.loads(pathlib.Path(self.state, "weeks", "2026-W50.json").read_text())
+        self.assertEqual(week["metrics"]["headline_median"], data["metrics"]["headline_median"])
+
+
+class Helpers(unittest.TestCase):
+    def test_host_map_uses_the_longest_prefix_and_unknown_runners_are_other(self):
+        hosts = ctr.parse_hosts("al=x alpha=y")
+        self.assertEqual(ctr.host_of(hosts, "alpha-1"), "y")
+        self.assertEqual(ctr.host_of(hosts, "GitHub Actions 3"), "other")
+
+    def test_a_malformed_host_map_is_refused(self):
+        with self.assertRaises(ctr.Fatal):
+            ctr.parse_hosts("alpha")
+
+    def test_p90_is_nearest_rank(self):
+        self.assertEqual(ctr.p90(list(range(1, 11))), 9)
+        self.assertIsNone(ctr.median([]))
+
+
+if __name__ == "__main__":
+    unittest.main()

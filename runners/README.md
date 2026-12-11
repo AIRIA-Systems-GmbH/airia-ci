@@ -25,6 +25,7 @@ The repository is public. No hostname, IP address, e-mail address, SSH target or
 | `add-concurrency.py <workflow.yml>…` | operator's Mac | Inserts a top-level `concurrency:` block before `jobs:` in each workflow file, after checking the YAML parses and `jobs` is unchanged. Needs PyYAML. |
 | `ci-usage-audit.py [days]` | operator's Mac | Read-only. Job minutes per repo/workflow/job over the last N days (default 14), for the repositories found in git remotes under `~/Development`. |
 | `ci-impact-report.py [days_after] [days_before]` | operator's Mac | Read-only. Hosted vs self-hosted cost, failure rate and queue time around the cutover. Reads `CI_REPOS`. |
+| `ci-timing-report.py [--days 7] [--end YYYY-MM-DD] [--repos a,b] [--dry-run-budget]` | operator's Mac | Read-only. The weekly CI timing report: PR CI time, queue wait vs execution, bottleneck jobs and steps, per repo and per host, with the trend against last week. Reads the Actions runs of every non-archived org repository, caches settled days and jobs under `~/.cache/airia-ci/ci-timing/` (`CI_TIMING_CACHE`), writes `report-<date>.md/.json` and weekly summaries under `~/.local/share/airia-ci/ci-timing/` (`CI_TIMING_STATE`). Reads `CI_RUNNER_HOSTS`, optionally `CI_TIMING_REPOS`. Refuses to start below 1500 API calls left and stops below 500. The method is `.claude/skills/ci-timing-analysis/SKILL.md`. |
 
 The container's scripts, in order, on a new container: `provision.sh`, then `register.sh` once per repository (it also sets each new runner's own tool cache), then `toolcache-python.sh`. Use `gh` logged in as an org admin for `register.sh` (see below). `provision.sh` and `toolcache-python.sh` are not pushed by any script yet: the operator copies each into the container and runs it as root (the current model is described in [POLICY.md](POLICY.md#how-a-change-reaches-the-pool)).
 
@@ -36,11 +37,15 @@ The container's scripts, in order, on a new container: `provision.sh`, then `reg
 THOR_SSH=user@proxmox-host
 THOR_CT=100
 CI_REPOS=owner/repo-one owner/repo-two
+CI_RUNNER_HOSTS=prefix-a=host-a prefix-b=host-b
+CI_TIMING_REPOS=owner/repo-one owner/repo-two
 ```
 
 - `THOR_SSH`: the SSH target of the Proxmox host (`register.sh`).
 - `THOR_CT`: the container id on that host (`register.sh`).
 - `CI_REPOS`: space-separated `owner/repo` list (`ci-impact-report.py`).
+- `CI_RUNNER_HOSTS`: space-separated `prefix=label`: which `runner_name` prefix is which host, for the pool's shared label (`ci-timing-report.py`). Required for a real run.
+- `CI_TIMING_REPOS`: optional space-separated `owner/repo` list that replaces the organisation's repository list (`ci-timing-report.py`).
 
 The values above are placeholders. The real file stays on the operator's Mac and is never committed.
 
