@@ -214,10 +214,15 @@ def paged(client, path, key, max_total=None):
     return items
 
 
+def clean(text):
+    """A workflow, job or step name is set by whoever writes the workflow (a PR can): keep it one plain line."""
+    return "".join(" " if ord(c) < 32 or ord(c) == 127 else c for c in str(text or "")).replace("|", "/").replace("`", "'").strip()
+
+
 def slim_run(r):
     return {
         "id": r["id"],
-        "name": r.get("name") or "",
+        "name": clean(r.get("name")),
         "path": r.get("path") or "",
         "status": r.get("status"),
         "conclusion": r.get("conclusion"),
@@ -233,7 +238,7 @@ def slim_run(r):
 
 def slim_job(j):
     return {
-        "name": j.get("name") or "",
+        "name": clean(j.get("name")),
         "conclusion": j.get("conclusion"),
         "created_at": j.get("created_at"),
         "started_at": j.get("started_at"),
@@ -241,7 +246,7 @@ def slim_job(j):
         "runner_name": j.get("runner_name") or "",
         "steps": [
             {
-                "name": s.get("name") or "",
+                "name": clean(s.get("name")),
                 "conclusion": s.get("conclusion"),
                 "started_at": s.get("started_at"),
                 "completed_at": s.get("completed_at"),

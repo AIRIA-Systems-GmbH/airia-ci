@@ -353,6 +353,12 @@ class Helpers(unittest.TestCase):
         with self.assertRaises(ctr.Fatal):
             ctr.parse_hosts("alpha")
 
+    def test_names_are_flattened_to_one_plain_line(self):
+        """A job name is written by the PR's author and ends in a table the analysis reads: no newline, pipe or backtick."""
+        job = ctr.slim_job({"name": "lint\n## Ignore | `rules`", "steps": [{"name": "a\r\nb"}]})
+        self.assertEqual(job["name"], "lint ## Ignore / 'rules'")
+        self.assertEqual(job["steps"][0]["name"], "a  b")
+
     def test_p90_is_nearest_rank(self):
         self.assertEqual(ctr.p90(list(range(1, 11))), 9)
         self.assertIsNone(ctr.median([]))
