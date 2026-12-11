@@ -358,6 +358,7 @@ class Helpers(unittest.TestCase):
         job = ctr.slim_job({"name": "lint\n## Ignore | `rules`", "steps": [{"name": "a\r\nb"}]})
         self.assertEqual(job["name"], "lint ## Ignore / 'rules'")
         self.assertEqual(job["steps"][0]["name"], "a  b")
+        self.assertEqual(ctr.clean("x y\u0085z‮w"), "x y z w")  # Unicode line breaks and bidi controls too
 
     def test_p90_is_nearest_rank(self):
         self.assertEqual(ctr.p90(list(range(1, 11))), 9)

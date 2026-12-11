@@ -28,6 +28,7 @@ import statistics
 import subprocess
 import sys
 import threading
+import unicodedata
 
 ORG = "AIRIA-Systems-GmbH"
 START_MIN = 1500  # refuse to start with fewer core API calls left than this
@@ -216,7 +217,8 @@ def paged(client, path, key, max_total=None):
 
 def clean(text):
     """A workflow, job or step name is set by whoever writes the workflow (a PR can): keep it one plain line."""
-    return "".join(" " if ord(c) < 32 or ord(c) == 127 else c for c in str(text or "")).replace("|", "/").replace("`", "'").strip()
+    flat = "".join(" " if unicodedata.category(c) in ("Zl", "Zp") or unicodedata.category(c)[0] == "C" else c for c in str(text or ""))
+    return flat.replace("|", "/").replace("`", "'").strip()
 
 
 def slim_run(r):
