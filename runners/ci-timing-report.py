@@ -48,15 +48,19 @@ DEFINITIONS = [
     "all its pull_request workflow runs of the window, counted only when every run of that head concluded success. "
     "Reported with and without the Claude review job (a job whose name contains `claude-review`, case-insensitive; "
     "without = latest completion of any other job).",
-    "critical job of a head = the non-review job that completed last; its host = host of its runner_name.",
+    "critical path of a head = a chain of jobs of one run: start from the non-review job that completed last; its "
+    "predecessor is the job of the same run with the latest completed_at <= its created_at (GitHub creates a `needs:` "
+    "job when its dependencies complete), taken only when its created_at is later than the run's earliest job "
+    "created_at; repeat until none. The host of a head = host of the chain job with the longest execution.",
     "host slowdown = for each (repo, workflow, job name) with successful samples on 2+ hosts, the ratio of that "
     "host's median execution to the fastest host's median; reported as the median ratio per host with n.",
     "slowest host = the host with the highest median slowdown. HEADLINE = median PR CI time (without review) over "
-    "heads whose critical job ran on the slowest host; also reported over all heads.",
+    "heads whose critical-path host is the slowest host; also reported over all heads.",
     "Medians come from successful runs only. Failed, cancelled and superseded runs (cancelled while a later run of "
     "the same workflow and branch exists) are counted and summed separately. Skipped jobs and the comment-driven "
     "`Claude Code` responder are in no statistic.",
-    "top bottleneck jobs on the critical path are ranked by median execution over the heads where the job was critical.",
+    "top jobs on the critical path are aggregated per (repo, workflow, job) over the heads where the job is on the "
+    "chain and ranked by critical minutes = the sum of its execution over those heads; at most 10 are shown.",
 ]
 
 
@@ -457,6 +461,25 @@ def run_level(runs):
     return {"run_duration": stat(durations), "pr_ci_runlevel": stat(pr_ci)}
 
 
+def critical_chain(run, last):
+    """The `needs:` chain that ends in `last`, first job first, within one run (review excluded).
+
+    GitHub creates a `needs:` job when its dependencies complete, so a job's predecessor is the job of
+    the same run with the latest completed_at <= its created_at; a job created at the run's start
+    waited on nothing and has none.
+    """
+    pool = [j for j in run.get("jobs") or [] if valid_job(j)]
+    first_created = min(ts(j["created_at"]) for j in pool)
+    others = [j for j in pool if not is_review(j)]
+    chain = [last]
+    while ts(chain[-1]["created_at"]) > first_created:
+        before = [j for j in others if j is not chain[-1] and ts(j["completed_at"]) <= ts(chain[-1]["created_at"])]
+        if not before:
+            break
+        chain.append(max(before, key=lambda j: ts(j["completed_at"])))
+    return chain[::-1]
+
+
 def analyse(data, hosts):
     """Every number of the report, from {repo: {"runs": [...with jobs...]}}."""
     repo_runs = collections.defaultdict(list)
@@ -517,8 +540,17 @@ def analyse(data, hosts):
             if rest:
                 r, j = max(rest, key=lambda rj: rj[1]["completed_at"])
                 h["without_review"] = mins(start, j["completed_at"])
-                h["host"] = host_of(hosts, j["runner_name"])
-                h["critical"] = {"repo": repo, "workflow": r["name"], "job": j["name"], "exec": mins(j["started_at"], j["completed_at"])}
+                h["chain"] = [
+                    {
+                        "workflow": r["name"],
+                        "job": cj["name"],
+                        "exec": mins(cj["started_at"], cj["completed_at"]),
+                        "queue": mins(cj["created_at"], cj["started_at"]) or 0.0,
+                        "host": host_of(hosts, cj["runner_name"]),
+                    }
+                    for cj in critical_chain(r, j)
+                ]
+                h["host"] = max(h["chain"], key=lambda c: c["exec"])["host"]
             heads.append(h)
 
     ok_jobs = [j for j in jobs if j["ok"]]
@@ -570,12 +602,17 @@ def analyse(data, hosts):
     )[:TOP]
     crit = collections.defaultdict(list)
     for h in heads:
-        if "critical" in h:
-            c = h["critical"]
-            crit[(c["repo"], c["workflow"], c["job"])].append(c["exec"])
+        for c in h.get("chain", []):
+            crit[(h["repo"], c["workflow"], c["job"])].append(c["exec"])
     top_critical = sorted(
-        ({"repo": k[0], "workflow": k[1], "job": k[2], "critical_in_heads": len(v), "exec": stat(v)} for k, v in crit.items()),
-        key=lambda r: -(r["exec"]["median"] or 0),
+        (
+            {
+                "repo": k[0], "workflow": k[1], "job": k[2], "critical_in_heads": len(v),
+                "critical_minutes": sum(v), "exec": stat(v),
+            }
+            for k, v in crit.items()
+        ),
+        key=lambda r: -r["critical_minutes"],
     )[:TOP]
     top_steps = sorted(
         (
@@ -665,7 +702,7 @@ def render(rep):
     L += ["", "## Headline (target: median PR CI time below 10 minutes on the slowest host)", ""]
     L += [
         f"- slowest host: {h['host'] or 'n/a'}",
-        f"- median PR CI time (without review), heads whose critical job ran on the slowest host: "
+        f"- median PR CI time (without review), heads whose critical-path host is the slowest host: "
         f"{f(h['slowest_host']['median'])} min (n={h['slowest_host']['n']})",
         f"- median PR CI time (without review), all heads: {f(h['all_heads']['median'])} min (n={h['all_heads']['n']})",
     ]
@@ -716,11 +753,14 @@ def render(rep):
             for r in rep["top_jobs_by_total_minutes"]
         ],
     )
-    L += ["", "## Top jobs on the critical path by median execution", ""]
+    L += ["", "## Top jobs on the critical path by critical minutes", ""]
     L += table(
-        ["repo", "workflow", "job", "heads where critical", "exec median", "exec p90"],
+        ["repo", "workflow", "job", "heads on critical path", "critical minutes", "exec median", "exec p90"],
         [
-            [r["repo"], r["workflow"], r["job"], r["critical_in_heads"], f(r["exec"]["median"]), f(r["exec"]["p90"])]
+            [
+                r["repo"], r["workflow"], r["job"], r["critical_in_heads"], f(r["critical_minutes"]),
+                f(r["exec"]["median"]), f(r["exec"]["p90"]),
+            ]
             for r in rep["top_jobs_on_critical_path"]
         ],
     )

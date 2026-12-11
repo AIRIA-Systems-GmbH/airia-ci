@@ -271,7 +271,7 @@ class Definitions(Base):
     def test_run_duration_uses_run_started_at_to_updated_at(self):
         self.assertAlmostEqual(self.rep["metrics"]["run_duration_median"], 15 + 10 / 60)
 
-    def test_the_critical_job_is_the_last_non_review_job_and_names_the_host(self):
+    def test_the_chain_ends_in_the_last_non_review_job_and_names_the_host(self):
         self.assertEqual(self.head("a" * 12)["host"], "host-b")
         self.assertEqual(self.head("b" * 12)["host"], "host-a")
         crit = {r["job"]: r for r in self.rep["top_jobs_on_critical_path"]}
@@ -300,6 +300,69 @@ class Definitions(Base):
         md = ctr.render(self.rep)
         self.assertLess(md.index("## Definitions"), md.index("## Headline"))
         self.assertIn("queue wait of a job = started_at - created_at", md)
+
+
+class CriticalPath(unittest.TestCase):
+    """The head's critical path follows `needs:`: a long shard an aggregator waited on is the bottleneck."""
+
+    def job(self, name, runner, created, started, completed):
+        return {
+            "name": name, "conclusion": "success", "runner_name": runner, "steps": [],
+            "created_at": f"2026-12-10T{created}Z", "started_at": f"2026-12-10T{started}Z",
+            "completed_at": f"2026-12-10T{completed}Z",
+        }
+
+    def analyse(self, jobs):
+        run = {
+            "id": 1, "name": "CI", "status": "completed", "conclusion": "success", "head_sha": "c" * 40,
+            "head_branch": "x", "created_at": "2026-12-10T10:00:00Z", "run_started_at": "2026-12-10T10:00:00Z",
+            "updated_at": "2026-12-10T10:30:00Z", "jobs": jobs,
+        }
+        return ctr.analyse({REPO: {"runs": [run]}}, ctr.parse_hosts(HOSTS))
+
+    def fixture(self):
+        return [
+            self.job("lint", "alpha-1", "10:00:00", "10:00:05", "10:01:00"),
+            self.job("shard", "beta-1", "10:00:00", "10:00:10", "10:20:00"),
+            self.job("tests", "alpha-2", "10:20:00", "10:20:05", "10:20:30"),
+            self.job("coverage", "alpha-2", "10:20:30", "10:20:35", "10:23:30"),
+            self.job("claude-review", "alpha-3", "10:23:30", "10:23:35", "10:28:00"),
+        ]
+
+    def test_the_long_shard_the_aggregators_waited_on_is_on_the_chain_and_ranks_first(self):
+        rep = self.analyse(self.fixture())
+        chain = rep["heads"][0]["chain"]
+        self.assertEqual([c["job"] for c in chain], ["shard", "tests", "coverage"])
+        top = rep["top_jobs_on_critical_path"]
+        self.assertEqual(top[0]["job"], "shard")
+        self.assertAlmostEqual(top[0]["critical_minutes"], 19 + 50 / 60)
+        self.assertEqual(top[0]["critical_in_heads"], 1)
+        self.assertNotIn("lint", [r["job"] for r in top])  # finished early, nothing waited on it
+        self.assertNotIn("claude-review", [r["job"] for r in top])
+
+    def test_the_heads_host_is_the_long_shards_not_the_aggregators(self):
+        rep = self.analyse(self.fixture())
+        self.assertEqual(rep["heads"][0]["host"], "host-b")  # coverage, the last job, ran on host-a
+        self.assertEqual(rep["heads"][0]["chain"][0]["host"], "host-b")
+
+    def test_a_job_created_at_the_runs_start_has_no_predecessor(self):
+        jobs = [
+            self.job("a", "alpha-1", "10:00:00", "10:00:05", "10:05:00"),
+            self.job("b", "alpha-1", "10:00:00", "10:05:10", "10:10:00"),  # queued for a runner, not waiting on a
+        ]
+        chain = self.analyse(jobs)["heads"][0]["chain"]
+        self.assertEqual([c["job"] for c in chain], ["b"])
+        self.assertAlmostEqual(chain[0]["queue"], 5 + 10 / 60)
+
+    def test_a_job_created_exactly_when_another_completed_waited_on_it(self):
+        jobs = [
+            self.job("a", "alpha-1", "10:00:00", "10:00:05", "10:05:00"),
+            self.job("b", "alpha-1", "10:05:00", "10:05:05", "10:06:00"),
+        ]
+        self.assertEqual([c["job"] for c in self.analyse(jobs)["heads"][0]["chain"]], ["a", "b"])
+
+    def test_the_definitions_name_the_ranking(self):
+        self.assertIn("critical minutes", " ".join(ctr.DEFINITIONS))
 
 
 class Trend(Base):
