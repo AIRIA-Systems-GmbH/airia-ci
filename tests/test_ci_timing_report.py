@@ -361,6 +361,21 @@ class CriticalPath(unittest.TestCase):
         ]
         self.assertEqual([c["job"] for c in self.analyse(jobs)["heads"][0]["chain"]], ["a", "b"])
 
+    def test_jobs_completing_in_the_same_second_as_the_next_is_created_end_the_chain_without_repeats(self):
+        # p and x are instant jobs created and completed at the second z is created: each was the other's
+        # predecessor, so the walk bounced between them forever before a job on the chain was excluded.
+        jobs = [
+            self.job("first", "alpha-1", "10:00:00", "10:00:05", "10:05:00"),
+            self.job("p", "alpha-1", "10:05:00", "10:05:00", "10:05:00"),
+            self.job("x", "alpha-1", "10:05:00", "10:05:00", "10:05:00"),
+            self.job("z", "alpha-1", "10:05:00", "10:05:01", "10:06:00"),
+        ]
+        run = {"jobs": jobs}
+        chain = ctr.critical_chain(run, jobs[3])
+        self.assertEqual(len(chain), len({id(j) for j in chain}))
+        self.assertEqual(chain[-1]["name"], "z")
+        self.assertLessEqual(len(chain), len(jobs))
+
     def test_the_definitions_name_the_ranking(self):
         self.assertIn("critical minutes", " ".join(ctr.DEFINITIONS))
 

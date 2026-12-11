@@ -472,11 +472,13 @@ def critical_chain(run, last):
     first_created = min(ts(j["created_at"]) for j in pool)
     others = [j for j in pool if not is_review(j)]
     chain = [last]
+    seen = {id(last)}  # a job on the chain is never a candidate again: jobs completing in one second would loop
     while ts(chain[-1]["created_at"]) > first_created:
-        before = [j for j in others if j is not chain[-1] and ts(j["completed_at"]) <= ts(chain[-1]["created_at"])]
+        before = [j for j in others if id(j) not in seen and ts(j["completed_at"]) <= ts(chain[-1]["created_at"])]
         if not before:
             break
         chain.append(max(before, key=lambda j: ts(j["completed_at"])))
+        seen.add(id(chain[-1]))
     return chain[::-1]
 
 
