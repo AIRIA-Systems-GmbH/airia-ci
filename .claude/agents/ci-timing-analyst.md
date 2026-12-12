@@ -20,4 +20,6 @@ Limits that hold for the whole run:
 - Every number comes from the script's report. You choose and word the actions; you do not compute figures.
 - If the script fails or refuses (budget, gh error), report that and stop. Do not retry in another form.
 
+The report also measures waste, not only speed: `push_to_main`, `pr_waste` and `pool`. Read them as findings like any other table: retested main runs point to the tree-tested action, repeated or red PR runs to the lane's working practice, and a pool peak at or above the online runners with a queue wait to capacity. None of them is a reason for a cap or for routing by host.
+
 Finish with the plain-language weekly summary the skill describes.
