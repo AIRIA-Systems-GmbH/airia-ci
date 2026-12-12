@@ -49,8 +49,16 @@ def load(name):
 class FakeApi:
     """A fake `gh api`: the fixture runs and jobs behind the same paths and paging the real API has."""
 
-    def __init__(self, remaining=5000, page_cap=100, runs=None, drop_last=False, rate_after=None):
+    def __init__(self, remaining=5000, page_cap=100, runs=None, drop_last=False, rate_after=None, pushes=None,
+                 pulls=None, git=None, pr_runs=None, runners=None):
         self.runs = runs if runs is not None else load("runs.json")
+        self.pushes = pushes or {}  # repo -> push-to-main runs
+        merged = {"state": "closed", "merged_at": "2026-12-09T00:00:00Z"}
+        # pull number -> pulls/<n> answer (#9 was closed unmerged); a commit's PRs are under "commit:<sha>"
+        self.pulls = {7: merged, 8: merged, 5: merged, 9: {"state": "closed", "merged_at": None}, **(pulls or {})}
+        self.git = git or {}  # sha -> tree sha
+        self.pr_runs = pr_runs or {}  # (workflow file, head sha) -> successful pull_request runs
+        self.runners = runners  # None: the org runner list is refused (403)
         self.jobs = load("jobs.json")
         self.remaining = remaining
         self.rate_after = rate_after  # (calls, remaining): the budget other lanes leave after N calls
@@ -67,14 +75,32 @@ class FakeApi:
         url = urlparse(path)
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
         parts = url.path.split("/")
+        if parts[0] == "orgs" and parts[-1] == "runners":
+            if self.runners is None:
+                raise ctr.Fatal("gh api orgs/example-org/actions/runners failed (1): HTTP 403")
+            return self.page(q, "runners", self.runners)
         if parts[0] == "orgs":
             return [{"full_name": r, "archived": False} for r in self.runs] + [{"full_name": "example-org/old", "archived": True}]
         repo = "/".join(parts[1:3])
+        if parts[3] == "pulls":
+            return self.pulls[int(parts[4])]
+        if parts[3] == "commits":
+            if f"commit:{parts[4]}" not in self.pulls:
+                raise ctr.Fatal(f"gh api {path} failed (1): HTTP 502")
+            return self.pulls[f"commit:{parts[4]}"]
+        if parts[3] == "git":
+            if parts[5] not in self.git:
+                raise ctr.Fatal(f"gh api {path} failed (1): HTTP 404")
+            return {"tree": {"sha": self.git[parts[5]]}}
+        if parts[3:5] == ["actions", "workflows"]:
+            runs = self.pr_runs.get((parts[5], q["head_sha"]), [])
+            return {"total_count": len(runs), "workflow_runs": runs}
         if parts[-1] == "jobs":
             run_id = parts[5]
             self_jobs = self.jobs[run_id]
             return self.page(q, "jobs", self_jobs)
-        runs = [r for r in self.runs[repo] if self.match(r["created_at"], q["created"])]
+        source = self.pushes.get(repo, []) if q.get("event") == "push" else self.runs[repo]
+        runs = [r for r in source if self.match(r["created_at"], q["created"])]
         return self.page(q, "workflow_runs", runs)
 
     @staticmethod
@@ -441,6 +467,86 @@ class Helpers(unittest.TestCase):
     def test_p90_is_nearest_rank(self):
         self.assertEqual(ctr.p90(list(range(1, 11))), 9)
         self.assertIsNone(ctr.median([]))
+
+
+def push_run(run_id, sha, day="2026-12-09T10:00:00Z", workflow="ci.yml"):
+    return {"id": run_id, "name": "CI", "path": f".github/workflows/{workflow}", "event": "push", "status": "completed",
+            "conclusion": "success", "run_attempt": 1, "head_sha": sha, "head_branch": "main", "created_at": day,
+            "run_started_at": day, "updated_at": day, "pull_requests": []}
+
+
+def job(created, started, completed, runner="alpha-1"):
+    return {"name": "t", "conclusion": "success", "created_at": created, "started_at": started,
+            "completed_at": completed, "runner_name": runner, "steps": []}
+
+
+class MainRetests(Base):
+    """What the report says about push-to-main runs: the waste is a rerun of a tree a PR run already passed."""
+
+    def api(self):
+        pr = lambda n, head, merge: {"number": n, "merged_at": "2026-12-09T09:00:00Z", "merge_commit_sha": merge, "head": {"sha": head}}  # noqa: E731
+        api = FakeApi(
+            pushes={REPO: [push_run(20, "m1"), push_run(21, "m2"), push_run(22, "m3")]},
+            pulls={"commit:m1": [pr(7, "aaaaaaaaaaaa", "m1")], "commit:m2": [pr(8, "bbbbbbbbbbbb", "m2")]},
+            git={"m1": "T", "aaaaaaaaaaaa": "T", "m2": "T2", "bbbbbbbbbbbb": "T3"},
+            pr_runs={("ci.yml", "aaaaaaaaaaaa"): [{"head_sha": "aaaaaaaaaaaa", "event": "pull_request",
+                                                    "conclusion": "success", "run_number": 3, "html_url": "u"}]},
+        )
+        for rid in ("20", "21", "22"):  # one 10-minute job each
+            api.jobs[rid] = [job("2026-12-09T10:00:00Z", "2026-12-09T10:00:00Z", "2026-12-09T10:10:00Z")]
+        return api
+
+    def test_a_push_that_retested_a_green_tree_is_counted_with_its_minutes(self):
+        rep, _, _ = self.report(self.api(), repos=(REPO,))
+        row = rep["push_to_main"][REPO]
+        self.assertEqual((row["runs"], row["retested_runs"], row["unknown_runs"]), (3, 1, 1))
+        self.assertEqual((row["minutes"], row["retested_minutes"]), (30.0, 10.0))
+
+    def test_an_api_error_is_unknown_and_never_cached_or_retested(self):
+        _, api, _ = self.report(self.api(), repos=(REPO,))
+        self.assertTrue(self.cache.has("retest/example-org__widgets/m1-ci.yml.json"))
+        self.assertTrue(self.cache.has("retest/example-org__widgets/m2-ci.yml.json"), "a different tree is a settled answer")
+        self.assertFalse(self.cache.has("retest/example-org__widgets/m3-ci.yml.json"), "an unread commit is asked again")
+        before = len(api.paths)
+        self.report(api, repos=(REPO,))
+        asked = [p for p in api.paths[before:] if "/commits/" in p or "/git/" in p or "workflows" in p]
+        self.assertEqual(len(asked), 1, "only the unknown one is looked up again")
+
+    def test_pr_runs_per_merged_pr_and_the_failed_or_cancelled_share(self):
+        rep, _, _ = self.report(repos=(REPO,))
+        w = rep["pr_waste"][REPO]
+        self.assertEqual((w["merged_prs"], w["runs"]), (2, 5), "#9 was closed unmerged; the skipped run is in no figure")
+        self.assertEqual((w["runs_per_merged_pr"]["median"], w["runs_per_merged_pr"]["max"]), (1.5, 2))
+        self.assertEqual((w["bad_runs"], w["bad_run_share"]), (2, 0.4))
+        self.assertEqual(w["by_class"], {"failed": 1, "cancelled": 0, "superseded": 1})
+        self.assertGreater(w["bad_minutes"], 0)
+
+    def test_the_peak_counts_jobs_running_at_once_and_the_queue_wait_of_the_jobs_that_started_at_it(self):
+        runs = [{"jobs": [job("10:00", "10:00", "10:10"), job("10:00", "10:02", "10:08"), job("10:00", "10:03", "10:05"),
+                          job("10:19", "10:20", "10:21", runner="elsewhere-1")]}]
+        runs = [{"jobs": [{**j, **{k: f"2026-12-09T{j[k]}:00Z" for k in ("created_at", "started_at", "completed_at")}}
+                          for j in r["jobs"]]} for r in runs]
+        pool = ctr.pool_report({REPO: {"runs": runs, "pushes": []}}, self.hosts)
+        self.assertEqual((pool["peak"], pool["jobs"], pool["runners_seen"]), (3, 3, 1), "the other host's runner is not the pool")
+        self.assertEqual(pool["peak"], 3)
+        self.assertEqual((pool["peak_queue"]["jobs_near_peak"], pool["peak_queue"]["median"]), (1, 3.0))
+
+    def test_online_runners_of_the_pool_are_counted_and_an_unreadable_list_is_said_not_hidden(self):
+        runners = [{"status": "online", "labels": [{"name": "thor"}]}, {"status": "offline", "labels": [{"name": "thor"}]},
+                   {"status": "online", "labels": [{"name": "other"}]}]
+        got = ctr.online_runners(ctr.Client(FakeApi(runners=runners)))
+        self.assertEqual((got["online"], got["registered"]), (1, 2))
+        refused = ctr.online_runners(ctr.Client(FakeApi()))
+        self.assertFalse(refused["read"])
+        self.assertIn("403", refused["error"])
+        rep, _, _ = self.report(repos=(REPO,))
+        self.assertIn("not read: ", ctr.render({**rep, "trend": {"source": "", "rows": []}}))
+
+    def test_the_report_has_the_three_sections(self):
+        rep, _, _ = self.report(self.api(), repos=(REPO,))
+        text = ctr.render(rep)
+        for heading in ("## Push-to-main runs", "## PR runs per merged PR", "## Pool `thor`"):
+            self.assertIn(heading, text)
 
 
 if __name__ == "__main__":
