@@ -50,7 +50,7 @@ class FakeApi:
     """A fake `gh api`: the fixture runs and jobs behind the same paths and paging the real API has."""
 
     def __init__(self, remaining=5000, page_cap=100, runs=None, drop_last=False, rate_after=None, pushes=None,
-                 pulls=None, git=None, pr_runs=None, runners=None):
+                 pulls=None, git=None, pr_runs=None, runners=None, repo_runners=None):
         self.runs = runs if runs is not None else load("runs.json")
         self.pushes = pushes or {}  # repo -> push-to-main runs
         merged = {"state": "closed", "merged_at": "2026-12-09T00:00:00Z"}
@@ -59,6 +59,7 @@ class FakeApi:
         self.git = git or {}  # sha -> tree sha
         self.pr_runs = pr_runs or {}  # (workflow file, head sha) -> successful pull_request runs
         self.runners = runners  # None: the org runner list is refused (403)
+        self.repo_runners = repo_runners or {}  # the pool is registered per repository: repo -> runners
         self.jobs = load("jobs.json")
         self.remaining = remaining
         self.rate_after = rate_after  # (calls, remaining): the budget other lanes leave after N calls
@@ -79,6 +80,8 @@ class FakeApi:
             if self.runners is None:
                 raise ctr.Fatal("gh api orgs/example-org/actions/runners failed (1): HTTP 403")
             return self.page(q, "runners", self.runners)
+        if parts[0] == "repos" and parts[-1] == "runners":
+            return self.page(q, "runners", self.repo_runners.get("/".join(parts[1:3]), []))
         if parts[0] == "orgs":
             return [{"full_name": r, "archived": False} for r in self.runs] + [{"full_name": "example-org/old", "archived": True}]
         repo = "/".join(parts[1:3])
@@ -532,11 +535,19 @@ class MainRetests(Base):
         self.assertEqual((pool["peak_queue"]["jobs_near_peak"], pool["peak_queue"]["median"]), (1, 3.0))
 
     def test_online_runners_of_the_pool_are_counted_and_an_unreadable_list_is_said_not_hidden(self):
-        runners = [{"status": "online", "labels": [{"name": "thor"}]}, {"status": "offline", "labels": [{"name": "thor"}]},
-                   {"status": "online", "labels": [{"name": "other"}]}]
-        got = ctr.online_runners(ctr.Client(FakeApi(runners=runners)))
-        self.assertEqual((got["online"], got["registered"]), (1, 2))
-        refused = ctr.online_runners(ctr.Client(FakeApi()))
+        def runner(name, status, label="thor"):
+            return {"name": name, "status": status, "labels": [{"name": label}]}
+
+        # the pool is registered per repository: the org list is empty and must not read as zero
+        per_repo = {REPO: [runner("a1", "online"), runner("a2", "offline"), runner("x", "online", "other")],
+                    IDLE: [runner("a1", "online"), runner("b1", "online")]}
+        got = ctr.online_runners(ctr.Client(FakeApi(runners=[], repo_runners=per_repo)), [REPO, IDLE])
+        self.assertEqual((got["online"], got["registered"]), (2, 3), "a runner listed by two repos counts once")
+        org = ctr.online_runners(ctr.Client(FakeApi(runners=[runner("o1", "online")])), [REPO])
+        self.assertEqual((org["online"], org["registered"]), (1, 1))
+        nothing = ctr.online_runners(ctr.Client(FakeApi(runners=[])), [REPO])
+        self.assertFalse(nothing["read"], "an empty answer is not a measured zero")
+        refused = ctr.online_runners(ctr.Client(FakeApi()), [REPO])
         self.assertFalse(refused["read"])
         self.assertIn("403", refused["error"])
         rep, _, _ = self.report(repos=(REPO,))

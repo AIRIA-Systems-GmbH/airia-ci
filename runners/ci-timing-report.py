@@ -665,20 +665,31 @@ def pool_report(data, hosts, online=None):
     }
 
 
-def online_runners(client):
-    """Online runners labelled `thor`, now; an unreadable list is reported as such, never hidden and never fatal."""
-    try:
-        runners, page = [], 1
-        while True:
-            data = client.get(f"orgs/{ORG}/actions/runners?per_page=100&page={page}")
-            runners += data["runners"]
-            if len(runners) >= data["total_count"] or not data["runners"]:
-                break
-            page += 1
-    except Fatal as e:
-        return {"read": False, "error": str(e).splitlines()[0][:300]}
-    pool = [r for r in runners if POOL_LABEL in [lab["name"] for lab in r.get("labels", [])]]
-    return {"read": True, "online": sum(1 for r in pool if r.get("status") == "online"), "registered": len(pool)}
+def online_runners(client, repos):
+    """Online runners labelled `thor`, now, de-duplicated by name over the org list and each repo's list.
+
+    The pool's runners are registered per repository (runners/register.sh), so the org endpoint alone
+    would read as zero. A source that cannot be read is named; when no source yields a pool runner the
+    answer is `not read` (never a zero that looks like a measurement). Never fatal; a budget stop propagates.
+    """
+    found, errors = {}, []
+    for source in [f"orgs/{ORG}"] + [f"repos/{r}" for r in repos]:
+        try:
+            page = 1
+            while True:
+                data = client.get(f"{source}/actions/runners?per_page=100&page={page}")
+                for r in data["runners"]:
+                    if POOL_LABEL in [lab["name"] for lab in r.get("labels", [])]:
+                        found[r["name"]] = r.get("status")
+                if not data["runners"] or page * 100 >= data["total_count"]:
+                    break
+                page += 1
+        except Fatal as e:
+            errors.append(str(e).splitlines()[0][:200])
+    if not found:
+        return {"read": False, "error": "; ".join(errors[:3]) or "no runner labelled thor in any list read"}
+    return {"read": True, "online": sum(1 for s in found.values() if s == "online"), "registered": len(found),
+            "unreadable_sources": len(errors)}
 
 
 def analyse(data, hosts, online=None):
@@ -1039,7 +1050,7 @@ def build_report(client, cache, state, repos, hosts, end, days, today):
         except ValueError as e:
             raise Fatal(f"corrupt weekly summary {prev_file}: {e}") from e
     data, skipped = collect(client, cache, repos, cur_days, [] if prev_json else prev_days, today)
-    rep = analyse(data, hosts, online_runners(client))
+    rep = analyse(data, hosts, online_runners(client, sorted(data)))
     if prev_json:
         rep["trend"] = trend(rep["metrics"], prev_json["metrics"], f"previous week's summary {os.path.basename(prev_file)}")
     else:
