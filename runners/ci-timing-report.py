@@ -452,7 +452,7 @@ def collect(client, cache, repos, cur_days, prev_days, today, jobs_workers=8):
         with cf.ThreadPoolExecutor(max_workers=jobs_workers) as ex:
             for r, jobs in zip(ptodo, ex.map(lambda r, repo=repo: run_jobs(client, cache, repo, r), ptodo), strict=True):
                 r["jobs"] = jobs
-            for r, v in zip(ptodo, ex.map(lambda r, repo=repo: push_verdict(client, cache, repo, r, memo), ptodo), strict=True):
+            for r, v in zip(ptodo, ex.map(lambda r, repo=repo, memo=memo: push_verdict(client, cache, repo, r, memo), ptodo), strict=True):
                 r["retested"] = v
         numbers = sorted({n for r in runs if r["conclusion"] != "skipped" for n in r["prs"]})
         with cf.ThreadPoolExecutor(max_workers=jobs_workers) as ex:
