@@ -386,6 +386,34 @@ jobs:
 
 A records-aware lane lists each record path it has audited, one by one; a record kind it did not list (a plan, a config file, a record a test globs by file name) is code. Add one `skip-paths` line only with the audit in the pull request.
 
+## Skip the rerun of an already-tested tree
+
+A merge to the default branch usually produces a tree byte-identical to the pull request's head (most merges in AIRIA-process and AIRIA-framework), and the push run repeats the whole PR suite. The `tree-tested` action says when that repeat proves nothing: on a `push`, `tested` is `'true'` only when the pushed commit's tree equals the tree of the head of the PR that merged it **and** the same workflow passed on that head as a `pull_request` run. No merged PR, another tree, no green run, or any API error gives `'false'`; `pull_request`, `schedule`, `workflow_dispatch` and `merge_group` always give `'false'`, so they run in full. The reason (PR, head sha, run URL) is an output and on the step summary.
+
+```yaml
+jobs:
+  tree:
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, pull-requests: read, actions: read }
+    outputs:
+      tested: ${{ steps.tree.outputs.tested }}
+    steps:
+      - id: tree
+        uses: AIRIA-Systems-GmbH/airia-ci/.github/actions/tree-tested@main
+        with:
+          workflow: merge-gates.yml   # this workflow's own file name
+
+  test:
+    needs: tree
+    if: ${{ !cancelled() && needs.tree.outputs.tested != 'true' }}
+    # ... the heavy job, unchanged
+```
+
+- **Gate only the heavy jobs.** Security, REUSE and gitleaks keep running. With the `changes` action too, combine both conditions in one `if`.
+- **The required aggregate check must treat the skip as passing**, as it does a records-only skip: a gate job with `if: always()` that fails only on `failure` or `cancelled` results of its needs, never on `skipped`. A job that `needs` a skipped job is skipped too: give it `!cancelled() && needs.test.result != 'failure'`.
+- **The name must be this workflow's file**: the PR run is looked up with `GET /actions/workflows/<workflow>/runs?head_sha=…&event=pull_request&status=success`. A different workflow's green run never counts.
+- Token needs `contents: read`, `pull-requests: read`, `actions: read`. The weekly timing report counts the push runs that retested a green tree, so the saving shows up there.
+
 ## Write your review rules
 
 `.github/claude-review.md` is read by the reviewer before anything else. Put there only what is particular to the repository: how each gate runs locally, what a reviewer must not run, and the traps a newcomer falls into. The review procedure itself lives in airia-ci; do not restate it.
