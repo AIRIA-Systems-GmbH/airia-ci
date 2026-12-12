@@ -21,6 +21,7 @@ import argparse
 import collections
 import concurrent.futures as cf
 import datetime
+import importlib.util
 import json
 import math
 import os
@@ -61,7 +62,37 @@ DEFINITIONS = [
     "`Claude Code` responder are in no statistic.",
     "top jobs on the critical path are aggregated per (repo, workflow, job) over the heads where the job is on the "
     "chain and ranked by critical minutes = the sum of its execution over those heads; at most 10 are shown.",
+    "runner-minutes of a run = the sum of started_at..completed_at over its jobs that ran on a runner, of the "
+    "last attempt, whatever their conclusion.",
+    "push-to-main runs = completed, non-skipped runs of event push on branch main created in the window. A push run "
+    "`retested a tree already green` when the pushed commit's tree equals the tree of the head of the PR that merged "
+    "it (merge_commit_sha = the pushed commit) AND the same workflow file has a successful pull_request run for that "
+    "head (the rule of .github/actions/tree-tested, same code). `unknown` = an API read failed: counted, never as "
+    "retested, and not cached.",
+    "PR runs per merged PR = non-skipped pull_request runs of the window per PR number whose PR is merged "
+    "(GET pulls/<n>); heads per merged PR = distinct head shas of those runs. Share failed or cancelled = runs that "
+    "concluded failure or cancelled (superseded included) over all non-skipped PR runs, by count and by runner-minutes.",
+    "pool = jobs whose runner_name matches a CI_RUNNER_HOSTS prefix (the `thor` pool). Concurrent jobs = jobs running "
+    "(started_at..completed_at) at one instant, over every collected run of the window; peak = the maximum. Queue wait "
+    "at the peaks = the jobs that started while concurrency was at least 90% of the peak. Online runners = the org's "
+    "runners labelled `thor` that are online when the report runs (not a window figure; `not read` when the token "
+    "cannot list them), next to the distinct runners that ran a job in the window.",
 ]
+
+
+def _load_tree_tested():
+    """The action's own decision logic (.github/actions/tree-tested), so the report and CI cannot disagree."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(here, "..", ".github", "actions", "tree-tested", "tree_tested.py")
+    spec = importlib.util.spec_from_file_location("tree_tested", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+tree_tested = _load_tree_tested()
+MAIN_BRANCH = "main"
+POOL_LABEL = "thor"
 
 
 class Fatal(Exception):
@@ -274,12 +305,12 @@ def day_cacheable(day, today):
     return (today - day).days > CACHE_AFTER_DAYS
 
 
-def day_rel(repo, day):
-    return f"days/{slug(repo)}/{day.isoformat()}.json"
+def day_rel(repo, day, push=False):
+    return f"{'pushdays' if push else 'days'}/{slug(repo)}/{day.isoformat()}.json"
 
 
-def fetch_day(client, repo, day):
-    base = f"repos/{repo}/actions/runs?event=pull_request"
+def fetch_day(client, repo, day, push=False):
+    base = f"repos/{repo}/actions/runs?event=push&branch={MAIN_BRANCH}" if push else f"repos/{repo}/actions/runs?event=pull_request"
     try:
         runs = paged(client, f"{base}&created={day.isoformat()}", "workflow_runs", MAX_QUERY)
     except TooMany:
@@ -293,14 +324,14 @@ def fetch_day(client, repo, day):
     return [slim_run(r) for r in runs]
 
 
-def day_runs(client, cache, repo, day, today):
-    """The pull_request runs created on one UTC day; a settled day comes from the cache."""
-    rel = day_rel(repo, day)
+def day_runs(client, cache, repo, day, today, push=False):
+    """The pull_request (or push-to-main) runs created on one UTC day; a settled day comes from the cache."""
+    rel = day_rel(repo, day, push)
     if day_cacheable(day, today):
         hit = cache.read(rel)
         if hit is not None:
             return hit["runs"]
-    runs = fetch_day(client, repo, day)
+    runs = fetch_day(client, repo, day, push)
     if day_cacheable(day, today):
         cache.write(rel, {"runs": runs})
     return runs
@@ -352,8 +383,59 @@ def has_runs(client, cache, repo, first, today, days):
     return data["total_count"] > 0
 
 
+def workflow_file(run):
+    return run["path"].split("@")[0].rsplit("/", 1)[-1]
+
+
+def push_verdict(client, cache, repo, run, memo):
+    """`yes`, `no` or `unknown`: did this push run retest a tree a green PR run of the same workflow had covered.
+
+    A verdict from complete answers is cached for good (a commit's tree and a finished run never change);
+    `unknown` (an API read failed) is never cached and never counts as retested. A budget stop propagates.
+    """
+    wf = workflow_file(run)
+    rel = f"retest/{slug(repo)}/{run['head_sha']}-{wf}.json"
+    hit = cache.read(rel)
+    if hit is not None:
+        return hit["verdict"]
+    failed = []
+
+    def get(path):
+        if path not in memo:
+            try:
+                memo[path] = client.get(path)
+            except Fatal as e:
+                failed.append(str(e))
+                raise tree_tested.ApiError(str(e)) from e
+        return memo[path]
+
+    tested, reason = tree_tested.decide(get, repo, run["head_sha"], wf)
+    if failed or reason.startswith("could not tell"):
+        return "unknown"
+    verdict = "yes" if tested else "no"
+    cache.write(rel, {"verdict": verdict, "reason": reason})
+    return verdict
+
+
+def pr_merged(client, cache, repo, number):
+    rel = f"prs/{slug(repo)}/{number}.json"
+    hit = cache.read(rel)
+    if hit is not None:
+        return hit["merged"]
+    try:
+        pr = client.get(f"repos/{repo}/pulls/{number}")
+    except Fatal:
+        # An unreadable PR (deleted, or hidden from the token) counts as not merged and is not cached,
+        # the same way the push verdict and the runner count degrade instead of aborting the report.
+        return False
+    merged = bool(pr.get("merged_at"))
+    if pr.get("state") == "closed":
+        cache.write(rel, {"merged": merged})
+    return merged
+
+
 def collect(client, cache, repos, cur_days, prev_days, today, jobs_workers=8):
-    """{repo: {"runs": [...with jobs...], "prev": [...]}} and the repos skipped for having no runs."""
+    """{repo: {"runs": [...with jobs...], "prev": [...], "pushes": [...], "merged": {pr: bool}}} and the skipped repos."""
     out, skipped = {}, []
     probe_days = prev_days + cur_days
     for repo in repos:
@@ -368,7 +450,19 @@ def collect(client, cache, repos, cur_days, prev_days, today, jobs_workers=8):
         with cf.ThreadPoolExecutor(max_workers=jobs_workers) as ex:
             for r, jobs in zip(todo, ex.map(lambda r, repo=repo: run_jobs(client, cache, repo, r), todo), strict=True):
                 r["jobs"] = jobs
-        out[repo] = {"runs": runs, "prev": prev}
+        pushes = [r for d in cur_days for r in day_runs(client, cache, repo, d, today, push=True)]
+        pushes = [r for r in pushes if not is_responder(r)]
+        ptodo = [r for r in pushes if needs_jobs(r)]
+        memo = {}
+        with cf.ThreadPoolExecutor(max_workers=jobs_workers) as ex:
+            for r, jobs in zip(ptodo, ex.map(lambda r, repo=repo: run_jobs(client, cache, repo, r), ptodo), strict=True):
+                r["jobs"] = jobs
+            for r, v in zip(ptodo, ex.map(lambda r, repo=repo, memo=memo: push_verdict(client, cache, repo, r, memo), ptodo), strict=True):
+                r["retested"] = v
+        numbers = sorted({n for r in runs if r["conclusion"] != "skipped" for n in r["prs"]})
+        with cf.ThreadPoolExecutor(max_workers=jobs_workers) as ex:
+            merged = dict(zip(numbers, ex.map(lambda n, repo=repo: pr_merged(client, cache, repo, n), numbers), strict=True))
+        out[repo] = {"runs": runs, "prev": prev, "pushes": pushes, "merged": merged}
     return out, skipped
 
 
@@ -482,7 +576,128 @@ def critical_chain(run, last):
     return chain[::-1]
 
 
-def analyse(data, hosts):
+def runner_minutes(run):
+    return sum(
+        mins(j["started_at"], j["completed_at"]) or 0.0
+        for j in run.get("jobs") or []
+        if j["runner_name"] and j["started_at"] and j["completed_at"]
+    )
+
+
+def stat_max(xs):
+    return {**stat(xs), "max": max(xs) if xs else None}
+
+
+def push_report(data):
+    """Per repo: push-to-main runs, their runner-minutes, and how many retested a tree already green on a PR."""
+    out = {}
+    for repo, d in data.items():
+        rows = [r for r in d.get("pushes", []) if r["status"] == "completed" and r["conclusion"] != "skipped"]
+        if not rows:
+            continue
+        o = {"runs": len(rows), "minutes": 0.0, "retested_runs": 0, "retested_minutes": 0.0, "unknown_runs": 0}
+        for r in rows:
+            m = runner_minutes(r)
+            o["minutes"] += m
+            v = r.get("retested")
+            if v == "yes":
+                o["retested_runs"] += 1
+                o["retested_minutes"] += m
+            elif v != "no":
+                o["unknown_runs"] += 1
+        out[repo] = o
+    return out
+
+
+def pr_waste_report(data):
+    """Per repo: PR runs per merged PR (median, max) and the share of PR runs that failed or were cancelled."""
+    out = {}
+    for repo, d in data.items():
+        rows = [r for r in d["runs"] if r.get("class") not in (None, "skipped", "incomplete")]
+        if not rows:
+            continue
+        per_pr, heads = collections.defaultdict(list), collections.defaultdict(set)
+        for r in rows:
+            for n in r.get("prs", []):
+                if d.get("merged", {}).get(n):
+                    per_pr[n].append(r)
+                    heads[n].add(r["head_sha"])
+        bad = [r for r in rows if r["class"] in ("failed", "cancelled", "superseded")]
+        total_min = sum(runner_minutes(r) for r in rows)
+        bad_min = sum(runner_minutes(r) for r in bad)
+        out[repo] = {
+            "runs": len(rows),
+            "minutes": total_min,
+            "merged_prs": len(per_pr),
+            "runs_per_merged_pr": stat_max([len(v) for v in per_pr.values()]),
+            "heads_per_merged_pr": stat_max([len(v) for v in heads.values()]),
+            "bad_runs": len(bad),
+            "bad_minutes": bad_min,
+            "bad_run_share": len(bad) / len(rows),
+            "bad_minutes_share": bad_min / total_min if total_min else None,
+            "by_class": {c: sum(1 for r in bad if r["class"] == c) for c in ("failed", "cancelled", "superseded")},
+        }
+    return out
+
+
+def pool_report(data, hosts, online=None):
+    """Peak concurrent jobs of the pool (runner_name matches a host prefix) and the queue wait while at peak."""
+    jobs = []
+    for d in data.values():
+        for r in d["runs"] + d.get("pushes", []):
+            for j in r.get("jobs") or []:
+                if valid_job(j) and host_of(hosts, j["runner_name"]) != "other":
+                    jobs.append(j)
+    if not jobs:
+        return {"jobs": 0, "peak": 0, "peak_at": None, "runners_seen": 0, "peak_queue": stat([]), "online": online}
+    events = sorted([(ts(j["started_at"]), 1, i) for i, j in enumerate(jobs)] + [(ts(j["completed_at"]), 0, i) for i, j in enumerate(jobs)])
+    running, at_start, peak, peak_at = 0, {}, 0, None
+    for when, kind, i in events:  # ends sort before starts at the same instant
+        running += 1 if kind else -1
+        if kind:
+            at_start[i] = running
+            if running > peak:
+                peak, peak_at = running, when
+    near = [jobs[i] for i, c in at_start.items() if c >= 0.9 * peak]
+    waits = [mins(j["created_at"], j["started_at"]) or 0.0 for j in near]
+    return {
+        "jobs": len(jobs),
+        "peak": peak,
+        "peak_at": peak_at.isoformat() if peak_at else None,
+        "runners_seen": len({j["runner_name"] for j in jobs}),
+        "peak_queue": {**stat_max(waits), "jobs_near_peak": len(near)},
+        "online": online,
+    }
+
+
+def online_runners(client, repos):
+    """Online runners labelled `thor`, now, de-duplicated by name over the org list and each repo's list.
+
+    The pool's runners are registered per repository (runners/register.sh), so the org endpoint alone
+    would read as zero. A source that cannot be read is named; when no source yields a pool runner the
+    answer is `not read` (never a zero that looks like a measurement). Never fatal; a budget stop propagates.
+    """
+    found, errors = {}, []
+    for source in [f"orgs/{ORG}"] + [f"repos/{r}" for r in repos]:
+        try:
+            page = 1
+            while True:
+                data = client.get(f"{source}/actions/runners?per_page=100&page={page}")
+                for r in data["runners"]:
+                    if POOL_LABEL in [lab["name"] for lab in r.get("labels", [])]:
+                        found[r["name"]] = r.get("status")
+                if not data["runners"] or page * 100 >= data["total_count"]:
+                    break
+                page += 1
+        except Fatal as e:
+            errors.append(str(e).splitlines()[0][:200])
+    if not found:
+        return {"read": False, "error": "; ".join(errors[:3]) or "no runner labelled thor in any list read"}
+    return {"read": True, "online": sum(1 for s in found.values() if s == "online"), "registered": len(found),
+            "unreadable_sources": len(errors)}
+
+
+def analyse(data, hosts, online=None):
     """Every number of the report, from {repo: {"runs": [...with jobs...]}}."""
     repo_runs = collections.defaultdict(list)
     wf_runs = collections.defaultdict(list)
@@ -642,7 +857,14 @@ def analyse(data, hosts):
     }
     buckets_out = [{"repo": k[0], "kind": k[1], "runs": v[0], "minutes": v[1]} for k, v in sorted(buckets.items())]
     rl = run_level([r for d in data.values() for r in d["runs"]])
+    pushes = push_report(data)
+    pr_waste = pr_waste_report(data)
+    pool = pool_report(data, hosts, online)
     metrics = {
+        "push_runner_minutes": sum(v["minutes"] for v in pushes.values()),
+        "push_retested_runner_minutes": sum(v["retested_minutes"] for v in pushes.values()),
+        "pr_failed_cancelled_runner_minutes": sum(v["bad_minutes"] for v in pr_waste.values()),
+        "pool_peak_concurrent_jobs": pool["peak"],
         "run_duration_median": median(all_success),
         "run_duration_p90": p90(all_success),
         "runs_success_n": len(all_success),
@@ -667,6 +889,9 @@ def analyse(data, hosts):
         "top_steps_by_total_minutes": top_steps,
         "hosts": host_rows,
         "heads": heads,
+        "push_to_main": pushes,
+        "pr_waste": pr_waste,
+        "pool": pool,
     }
 
 
@@ -779,6 +1004,39 @@ def render(rep):
         ["repo", "kind", "runs", "minutes"],
         [[b["repo"], b["kind"], b["runs"], f(b["minutes"])] for b in rep["not_successful"]],
     )
+    L += ["", "## Push-to-main runs and the ones that retested a tree already green on a PR", ""]
+    L += table(
+        ["repo", "push runs", "runner-minutes", "retested runs", "retested minutes", "retested share of minutes", "unknown"],
+        [
+            [k, v["runs"], f(v["minutes"]), v["retested_runs"], f(v["retested_minutes"]),
+             "-" if not v["minutes"] else f"{100 * v['retested_minutes'] / v['minutes']:.0f}%", v["unknown_runs"]]
+            for k, v in rep["push_to_main"].items()
+        ],
+    )
+    L += ["", "## PR runs per merged PR, and PR runs that failed or were cancelled", ""]
+    L += table(
+        ["repo", "merged PRs", "runs/PR median", "runs/PR max", "heads/PR median", "heads/PR max",
+         "PR runs", "failed or cancelled", "share of runs", "runner-minutes", "share of minutes"],
+        [
+            [k, v["merged_prs"], f(v["runs_per_merged_pr"]["median"]), f(v["runs_per_merged_pr"]["max"]),
+             f(v["heads_per_merged_pr"]["median"]), f(v["heads_per_merged_pr"]["max"]), v["runs"], v["bad_runs"],
+             f"{100 * v['bad_run_share']:.0f}%", f(v["bad_minutes"]),
+             "-" if v["bad_minutes_share"] is None else f"{100 * v['bad_minutes_share']:.0f}%"]
+            for k, v in rep["pr_waste"].items()
+        ],
+    )
+    p = rep["pool"]
+    o = p["online"] or {}
+    online = "not collected" if not o else (f"{o['online']} online of {o['registered']} registered `{POOL_LABEL}` runners (now)"
+                                            if o["read"] else f"not read: {o['error']}")
+    q = p["peak_queue"]
+    L += ["", f"## Pool `{POOL_LABEL}`: peak concurrency and queue wait at the peaks", ""]
+    L += [
+        f"- peak concurrent jobs: {p['peak']} at {p['peak_at'] or '-'} ({p['jobs']} jobs in the window)",
+        f"- runners that ran a job in the window: {p['runners_seen']}; runners online: {online}",
+        f"- queue wait of the {q.get('jobs_near_peak', 0)} jobs that started at >= 90% of the peak (minutes): "
+        f"median {f(q['median'])}, p90 {f(q['p90'])}, max {f(q.get('max'))}",
+    ]
     L += ["", f"Repositories without runs in the window (skipped): {', '.join(rep['skipped_repos']) or 'none'}"]
     L += [f"API calls spent: {rep['api_calls']}", ""]
     return "\n".join(L)
@@ -797,7 +1055,7 @@ def build_report(client, cache, state, repos, hosts, end, days, today):
         except ValueError as e:
             raise Fatal(f"corrupt weekly summary {prev_file}: {e}") from e
     data, skipped = collect(client, cache, repos, cur_days, [] if prev_json else prev_days, today)
-    rep = analyse(data, hosts)
+    rep = analyse(data, hosts, online_runners(client, sorted(data)))
     if prev_json:
         rep["trend"] = trend(rep["metrics"], prev_json["metrics"], f"previous week's summary {os.path.basename(prev_file)}")
     else:
@@ -859,6 +1117,8 @@ def main(argv=None, fetch=gh_fetch):
             print(f"repositories: {len(repos)}; API calls left: {client.remaining}")
             print(f"a run would cost at least {lists + jobs} calls: {lists} list calls, {jobs} jobs calls known from the cache")
             print(f"{unknown} uncached days of the window have jobs calls that are not known until they are listed")
+            print("push-to-main runs add one list call per uncached day, one jobs call per run, up to 4 lookups per push "
+                  "run and one pulls call per PR number; they are not in the estimate (a cache hit costs nothing)")
             print(f"calls spent by this estimate: {client.calls}")
             return 0
         rep = build_report(client, cache, state, repos, hosts, end, args.days, today)

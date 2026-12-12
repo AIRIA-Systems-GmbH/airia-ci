@@ -1,0 +1,108 @@
+# SPDX-FileCopyrightText: 2026 AIRIA Systems GmbH
+# SPDX-License-Identifier: Apache-2.0
+"""The tree-tested action: a push is `tested` only when its tree equals the merged PR head's tree and the same
+workflow passed on that head as a pull_request run. Every doubt, an API error included, runs everything.
+
+Run: python3 -m unittest discover -s tests
+"""
+
+from __future__ import annotations
+
+import unittest
+
+from steps import ROOT, Runner
+
+ACTION = ROOT / ".github/actions/tree-tested/action.yml"
+STEP = "Compare the tree with the merged PR head"
+MAIN, HEAD = "a" * 40, "b" * 40
+TREE, OTHER = "c" * 40, "d" * 40
+RUN_URL = "https://github.com/o/r/actions/runs/77"
+
+
+def pr(number=5, head=HEAD, merge=MAIN, merged="2026-12-01T10:00:00Z"):
+    return {"number": number, "merged_at": merged, "merge_commit_sha": merge, "head": {"sha": head}}
+
+
+def commit(tree):
+    return {"tree": {"sha": tree}}
+
+
+def run(conclusion="success", head=HEAD, event="pull_request", n=1):
+    return {"head_sha": head, "event": event, "conclusion": conclusion, "run_number": n, "html_url": RUN_URL}
+
+
+class TreeTested(unittest.TestCase):
+    def check(self, rules, event="push"):
+        r = Runner(self, rules)
+        p = r.run(ACTION, STEP, EVENT=event, REPO="o/r", SHA=MAIN, WORKFLOW="merge-gates.yml")
+        self.assertEqual(p.returncode, 0, "the step reports `false`, it never fails the job: " + p.stderr)
+        return r.outputs(), r.summary.read_text(), r.calls()
+
+    def rules(self, prs, main_tree=TREE, head_tree=TREE, runs=None):
+        return [
+            (f"commits/{MAIN}/pulls", {"json": prs}),
+            (f"git/commits/{MAIN}", {"json": commit(main_tree)}),
+            (f"git/commits/{HEAD}", {"json": commit(head_tree)}),
+            ("workflows/merge-gates.yml/runs", {"json": {"workflow_runs": [run()] if runs is None else runs}}),
+        ]
+
+    def test_equal_tree_and_a_green_pull_request_run_is_tested_and_names_pr_head_and_run(self):
+        out, summary, _ = self.check(self.rules([pr()]))
+        self.assertEqual(out["tested"], "true")
+        for part in ("PR #5", HEAD[:10], RUN_URL):
+            self.assertIn(part, out["reason"])
+        self.assertIn(RUN_URL, summary, "the reason is on the step summary")
+
+    def test_the_green_run_is_asked_for_by_head_sha_event_and_status(self):
+        _, _, calls = self.check(self.rules([pr()]))
+        (q,) = [c["args"][-1] for c in calls if "workflows/merge-gates.yml/runs" in c["args"][-1]]
+        for part in (f"head_sha={HEAD}", "event=pull_request", "status=success"):
+            self.assertIn(part, q)
+
+    def test_a_different_tree_is_not_tested(self):
+        out, _, calls = self.check(self.rules([pr()], head_tree=OTHER))
+        self.assertEqual(out["tested"], "false")
+        self.assertIn("differs", out["reason"])
+        self.assertFalse([c for c in calls if "workflows" in c["args"][-1]], "no run lookup once the trees differ")
+
+    def test_no_pull_request_is_not_tested(self):
+        out, _, _ = self.check(self.rules([]))
+        self.assertEqual(out["tested"], "false")
+        self.assertIn("no merged pull request", out["reason"])
+
+    def test_a_pull_request_that_only_contains_the_commit_is_not_the_merge(self):
+        out, _, _ = self.check(self.rules([pr(merge="e" * 40), pr(number=6, merged=None)]))
+        self.assertEqual(out["tested"], "false")
+
+    def test_a_red_pull_request_run_is_not_tested(self):
+        out, _, _ = self.check(self.rules([pr()], runs=[run("failure")]))
+        self.assertEqual(out["tested"], "false")
+        self.assertIn("no green pull_request run", out["reason"])
+
+    def test_a_green_run_of_another_head_or_event_is_not_tested(self):
+        out, _, _ = self.check(self.rules([pr()], runs=[run(head=OTHER), run(event="push")]))
+        self.assertEqual(out["tested"], "false")
+
+    def test_an_api_error_is_never_tested(self):
+        for failing in ("commits/%s/pulls", "git/commits/%s", "workflows/merge-gates.yml/runs"):
+            rules = self.rules([pr()])
+            rules.insert(0, (failing % MAIN if "%s" in failing else failing, {"stderr": "HTTP 502", "exit": 1}))
+            with self.subTest(failing=failing):
+                out, _, _ = self.check(rules)
+                self.assertEqual(out["tested"], "false")
+                self.assertIn("could not tell", out["reason"])
+
+    def test_an_unexpected_answer_is_never_tested(self):
+        out, _, _ = self.check(self.rules([{"merged_at": "x", "merge_commit_sha": MAIN}]))
+        self.assertEqual(out["tested"], "false")
+
+    def test_every_other_event_is_not_tested_and_asks_nothing(self):
+        for event in ("pull_request", "schedule", "workflow_dispatch", "merge_group"):
+            with self.subTest(event=event):
+                out, _, calls = self.check(self.rules([pr()]), event=event)
+                self.assertEqual(out["tested"], "false")
+                self.assertEqual(calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

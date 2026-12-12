@@ -31,7 +31,7 @@ The goal (Andrea, 2026-12-11): the **median PR CI time trends below 10 minutes o
 
 ### b. Read
 
-Read the `report-<date>.json` the script printed. The fields: `headline`, `trend`, `metrics`, `per_repo`, `per_workflow`, `pr_ci_per_repo`, `queue_exec_per_repo`, `hosts`, `top_jobs_by_total_minutes`, `top_jobs_on_critical_path`, `top_steps_by_total_minutes`, `not_successful`. The definitions are in the report's top section: read them before you interpret a figure.
+Read the `report-<date>.json` the script printed. The fields: `headline`, `trend`, `metrics`, `per_repo`, `per_workflow`, `pr_ci_per_repo`, `queue_exec_per_repo`, `hosts`, `top_jobs_by_total_minutes`, `top_jobs_on_critical_path`, `top_steps_by_total_minutes`, `not_successful`, `push_to_main` (push-to-main runs per repo and how many retested a tree already green on a PR), `pr_waste` (PR runs per merged PR and the failed or cancelled PR runs with their runner-minutes), `pool` (peak concurrent jobs on the shared pool against online runners, and the queue wait at the peaks). The definitions are in the report's top section: read them before you interpret a figure.
 
 ### c. Choose at most 5 actions
 
@@ -43,7 +43,9 @@ Allowed kinds:
 - cache a repeated install;
 - remove duplicated work between workflows;
 - move work off the PR path;
-- fix a cause of failed or re-run runs (the `not_successful` table).
+- fix a cause of failed or re-run runs (the `not_successful` and `pr_waste` tables);
+- skip a push-to-main run that retests a tree already green on a PR: adopt airia-ci's `.github/actions/tree-tested` (the `push_to_main` table);
+- cut repeated PR runs (a high `runs_per_merged_pr`): a working-practice finding for the lane, worded as such.
 
 **Never:** add a timeout, cap or guard; re-run as a fix; route by host; edit workflows directly from the analysis.
 
@@ -71,6 +73,7 @@ Write it in plain language, for someone who does not read the tables:
 - the **headline** against the 10-minute target: the median PR CI time without review on the slowest host (with n), and over all heads;
 - the **trend** against last week (the `trend` rows, with the `source` line);
 - the **top bottlenecks**: the three jobs and the three steps that cost the most;
+- the **waste**: push-to-main minutes that retested a green tree, failed or cancelled PR minutes, runs per merged PR, and the pool's peak concurrency against online runners with the queue wait at that peak;
 - the **actions filed** (links) and the earlier ones that worked;
 - what the report could not say (skipped repositories, a partial run, few samples), and the model-in-the-loop statement: every number is computed by the script, the model only chose and worded the actions.
 

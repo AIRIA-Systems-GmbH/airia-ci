@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: 2026 AIRIA Systems GmbH
+# SPDX-License-Identifier: Apache-2.0
+
+name: Was this tree already tested
+description: >-
+  On a push, output `tested=true` only when the pushed commit's tree is byte-identical to
+  the head of the pull request that merged it AND the same workflow passed on that head
+  as a pull_request run. Anything else, an API error included, is `tested=false`.
+
+# WHY. A merge to main usually produces a tree equal to the PR head's (25 of the last 30
+# merges in AIRIA-process, 17 of 30 in AIRIA-framework), and every merge reran the full
+# PR suite. Same tree, same workflow, already green: the rerun proves nothing new.
+#
+# FAIL OPEN. Only a `push` can be `true`; schedule, workflow_dispatch and pull_request
+# always run in full. No merged PR, another tree, no green run, any API error: `false`.
+#
+# HOW A LANE USES IT (HOWTO: skip-the-rerun-of-an-already-tested-tree). A job exposes
+# `tested`; heavy jobs say `if: needs.<job>.outputs.tested != 'true'` (combined with the
+# fail-open `changes` condition when both are used). Required aggregate checks treat the
+# skip as passing, like a records-only skip.
+#
+#   tree:
+#     runs-on: ubuntu-24.04
+#     permissions: { contents: read, pull-requests: read, actions: read }
+#     outputs:
+#       tested: ${{ steps.tree.outputs.tested }}
+#     steps:
+#       - id: tree
+#         uses: AIRIA-Systems-GmbH/airia-ci/.github/actions/tree-tested@main
+#         with:
+#           workflow: merge-gates.yml
+
+inputs:
+  workflow:
+    description: "The workflow file name whose pull_request run must have passed, e.g. `merge-gates.yml`."
+    required: true
+  token:
+    description: "Reads pulls, commits and runs; needs `contents: read`, `pull-requests: read`, `actions: read`."
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  tested:
+    description: "`true` only for a push whose tree equals the merged PR head's tree and whose head passed `workflow` as a pull_request run; otherwise `false`."
+    value: ${{ steps.decide.outputs.tested }}
+  reason:
+    description: "One line: the PR, head sha and run URL when `true`; why not when `false`."
+    value: ${{ steps.decide.outputs.reason }}
+
+runs:
+  using: composite
+  steps:
+    - name: Compare the tree with the merged PR head
+      id: decide
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+        REPO: ${{ github.repository }}
+        SHA: ${{ github.sha }}
+        WORKFLOW: ${{ inputs.workflow }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: python3 "$GITHUB_ACTION_PATH/tree_tested.py"
