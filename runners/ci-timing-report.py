@@ -422,7 +422,12 @@ def pr_merged(client, cache, repo, number):
     hit = cache.read(rel)
     if hit is not None:
         return hit["merged"]
-    pr = client.get(f"repos/{repo}/pulls/{number}")
+    try:
+        pr = client.get(f"repos/{repo}/pulls/{number}")
+    except Fatal:
+        # An unreadable PR (deleted, or hidden from the token) counts as not merged and is not cached,
+        # the same way the push verdict and the runner count degrade instead of aborting the report.
+        return False
     merged = bool(pr.get("merged_at"))
     if pr.get("state") == "closed":
         cache.write(rel, {"merged": merged})

@@ -515,6 +515,19 @@ class MainRetests(Base):
         asked = [p for p in api.paths[before:] if "/commits/" in p or "/git/" in p or "workflows" in p]
         self.assertEqual(len(asked), 1, "only the unknown one is looked up again")
 
+    def test_an_unreadable_pr_counts_as_not_merged_and_is_asked_again(self):
+        class Gone:
+            calls = 0
+
+            def get(self, path):
+                Gone.calls += 1
+                raise ctr.Fatal(f"gh api {path} failed (1): HTTP 404")
+
+        self.assertFalse(ctr.pr_merged(Gone(), self.cache, REPO, 404), "a deleted PR does not abort the report")
+        self.assertFalse(self.cache.has("prs/example-org__widgets/404.json"), "the failure is not cached")
+        ctr.pr_merged(Gone(), self.cache, REPO, 404)
+        self.assertEqual(Gone.calls, 2)
+
     def test_pr_runs_per_merged_pr_and_the_failed_or_cancelled_share(self):
         rep, _, _ = self.report(repos=(REPO,))
         w = rep["pr_waste"][REPO]
