@@ -127,7 +127,7 @@ def latest_runs(runs: list[dict]) -> list[dict]:
 def rule_b(repo: str, head: str) -> list[str]:
     runs = latest_runs([r for page in gh_json(f"repos/{repo}/commits/{head}/check-runs") for r in page["check_runs"]])
     statuses = gh_json(f"repos/{repo}/commits/{head}/status")[0].get("statuses") or []
-    seen =[(r["name"], r["conclusion"] if r["status"] == "completed" else r["status"]) for r in runs]
+    seen = [(r["name"], r["conclusion"] if r["status"] == "completed" else r["status"]) for r in runs]
     seen += [(s["context"], s["state"]) for s in statuses]
     reasons = [f"b: {name} is {state}" for name, state in seen if state not in PASSING]
     if not any("claude-review" in name and state == "success" for name, state in seen):
