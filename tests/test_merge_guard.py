@@ -230,39 +230,57 @@ class MergeGuard(unittest.TestCase):
             code, out, _ = self.run_guard(d)
             self.assertEqual((code, self.reasons(out)), (1, [expected]))
 
-    def test_a_cancelled_run_superseded_by_a_later_completed_run_of_the_same_check_passes(self):
-        # A push that cancels a run and starts a new one on the same head: the old cancelled run stays listed.
+    def with_runs(self, *runs):
+        """The guard on a green PR with extra (name, id, started_at, conclusion) check runs; None = still running."""
         d = opened("pr1094")
-        d["check_runs"] += [{"name": "lint", "status": "completed", "conclusion": "cancelled",
-                             "started_at": "2026-12-07T19:50:00Z"},
-                            {"name": "lint", "status": "completed", "conclusion": "success",
-                             "started_at": "2026-12-07T20:05:00Z"}]
-        self.assertEqual(self.run_guard(d)[0], 0)
-
-    def test_a_cancelled_run_with_no_later_run_is_refused(self):
-        d = opened("pr1094")
-        d["check_runs"].append({"name": "lint", "status": "completed", "conclusion": "cancelled",
-                                "started_at": "2026-12-07T19:50:00Z"})
+        # The recorded runs carry no start, so one of the same name would outrank the ones under test.
+        d["check_runs"] = [c for c in d["check_runs"] if c["name"] not in {r[0] for r in runs}]
+        d["check_runs"] += [{"name": name, "id": rid, "started_at": at, "conclusion": conclusion,
+                             "status": "completed" if conclusion else "in_progress"} for name, rid, at, conclusion in runs]
         code, out, _ = self.run_guard(d)
-        self.assertEqual((code, self.reasons(out)), (1, ["b: lint is cancelled"]))
+        return code, self.reasons(out)
 
-    def test_a_failure_followed_by_a_later_success_is_still_refused(self):
+    OLD, NEW = "2026-12-07T19:50:00Z", "2026-12-07T20:05:00Z"
+
+    # #205, AIRIA-process#1200: two runs of one workflow on the same head, the first cancelled with a failed job in
+    # it, the second green. Listed newest first, so the order of the response decides nothing.
+    def test_a_later_green_run_of_the_same_commit_replaces_a_cancelled_and_failed_one(self):
+        self.assertEqual(self.with_runs(("changes", 3, self.NEW, "success"), ("daemon-tests", 4, self.NEW, "success"),
+                                        ("changes", 1, self.OLD, "cancelled"), ("daemon-tests", 2, self.OLD, "failure")),
+                         (0, []))
+
+    def test_a_latest_run_that_is_not_green_is_refused_whatever_ran_before(self):
+        for conclusion, state in (("failure", "failure"), ("cancelled", "cancelled"), ("timed_out", "timed_out"),
+                                  (None, "in_progress")):
+            self.assertEqual(self.with_runs(("lint", 1, self.OLD, "success"), ("lint", 2, self.NEW, conclusion)),
+                             (1, [f"b: lint is {state}"]))
+
+    def test_a_check_that_only_the_older_run_has_still_counts(self):
+        self.assertEqual(self.with_runs(("e2e", 1, self.OLD, "failure"), ("lint", 2, self.NEW, "success")),
+                         (1, ["b: e2e is failure"]))
+
+    def test_runs_started_in_the_same_second_are_ordered_by_id(self):
+        self.assertEqual(self.with_runs(("lint", 2, self.NEW, "success"), ("lint", 1, self.NEW, "failure")), (0, []))
+        self.assertEqual(self.with_runs(("lint", 2, self.NEW, "failure"), ("lint", 1, self.NEW, "success")),
+                         (1, ["b: lint is failure"]))
+
+    def test_a_later_start_wins_over_a_higher_id(self):
+        self.assertEqual(self.with_runs(("lint", 9, self.OLD, "success"), ("lint", 1, self.NEW, "failure")),
+                         (1, ["b: lint is failure"]))
+
+    def test_a_run_with_no_start_yet_is_the_newest(self):
+        self.assertEqual(self.with_runs(("lint", 1, self.NEW, "success"), ("lint", 2, None, None)),
+                         (1, ["b: lint is in_progress"]))
+
+    def test_the_same_name_from_another_app_is_another_check(self):
         d = opened("pr1094")
-        d["check_runs"] += [{"name": "lint", "status": "completed", "conclusion": "failure",
-                             "started_at": "2026-12-07T19:50:00Z"},
-                            {"name": "lint", "status": "completed", "conclusion": "success",
-                             "started_at": "2026-12-07T20:05:00Z"}]
+        d["check_runs"] = [c for c in d["check_runs"] if c["name"] != "lint"]
+        d["check_runs"] += [{"name": "lint", "id": 1, "app": {"id": 10}, "started_at": self.OLD,
+                             "status": "completed", "conclusion": "failure"},
+                            {"name": "lint", "id": 2, "app": {"id": 20}, "started_at": self.NEW,
+                             "status": "completed", "conclusion": "success"}]
         code, out, _ = self.run_guard(d)
         self.assertEqual((code, self.reasons(out)), (1, ["b: lint is failure"]))
-
-    def test_a_cancelled_run_is_not_superseded_by_a_later_run_still_in_progress(self):
-        d = opened("pr1094")
-        d["check_runs"] += [{"name": "lint", "status": "completed", "conclusion": "cancelled",
-                             "started_at": "2026-12-07T19:50:00Z"},
-                            {"name": "lint", "status": "in_progress", "conclusion": None,
-                             "started_at": "2026-12-07T20:05:00Z"}]
-        code, out, _ = self.run_guard(d)
-        self.assertEqual((code, self.reasons(out)), (1, ["b: lint is cancelled", "b: lint is in_progress"]))
 
     def test_skipped_and_neutral_checks_pass(self):
         d = opened("pr1094")
