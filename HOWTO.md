@@ -46,7 +46,7 @@ airia-ci is a Python repository's whole merge gate (lint, types, tests at the co
 - Always enforced: every gate under [What runs](#what-runs), at the tool versions in [`pins.toml`](pins.toml) (you may lock newer, never older), coverage of your `--cov` package at 90 % or more, and the Claude review.
 - Yours to change: the pyright settings and the pytest options of the template, as long as `--cov=<package>` stays in `addopts`; ruff's rules only upward (the template's `select` is the [floor](#ruff-the-floor-and-the-suppression-baseline)).
 - Yours to add: a higher floor, more Pythons, your own jobs, review rules and the docs-only fast path, through the inputs under [Extend it](#extend-it).
-- Never yours to weaken: the coverage floor, the ruff floor, the `# noqa` baseline, a gate, the type checker, a pin or the ruleset ([May add, may not weaken](#may-add-may-not-weaken)); the weekly conformance scan opens an issue when one drifts.
+- Never yours to weaken: the coverage floor, the ruff floor, the `# noqa` baseline, a gate, the type checker, a pin or the ruleset ([May add, may not weaken](#may-add-may-not-weaken)); the weekly conformance scan counts it in its run summary.
 - Not a Python repository: only the review applies, so run step 1, open the PR and stop ([Wire a repository](#wire-a-repository)).
 
 ### Ruff: the floor and the suppression baseline
@@ -343,7 +343,7 @@ jobs:
 - **May:** raise the floor; skip lint and test on a docs-only PR (`docs-paths`); test on more allowed Pythons; add your own jobs through `extra-jobs`; add review rules (`.github/claude-review.md`, `extra-allow`, `extra-deny`); lock a newer version of a tool than the pin; enable more ruff rules than the floor; switch floor rules off per file for test paths _(proposed)_ and for `migrations/`, which ruff skips; lower `.airia/ruff-baseline.json` and `.airia/debt-baseline.json`; fail on the ruff floor before the 2026-10-22 cut-over (`[tool.airia] ruff-floor = "error"`).
 - **May not:** lower the coverage floor, in the input or in `pyproject.toml`, except through a valid [debt baseline](#debt-baseline-a-dated-exception-that-only-shrinks) (`debt-ratchet: true`): its `coverage.floor` may be under 90 until its `expires`, at most 90 days after `set` (the Architect's design, `design/gate-debt-ratchet.md`, amendments A to C), and may only rise; switch a gate off; use a type checker outside the list; lock a tool below its pin; run a tool unpinned; add a bypass to the ruleset or drop a required check; enable fewer ruff rules than the floor (a narrower `select`, no `select`, or a global `ignore` of a floor rule); switch a floor rule off per file outside tests and `migrations/`; suppress a rule with `# noqa` more often than `.airia/ruff-baseline.json` records. Until 2026-10-22 (UTC) the last three only warn; from that day on they fail the lint job, so onboard first: `ruff check --fix`, `ruff format`, `ruff check --add-noqa`, then record the baseline, all in one `ci-local.sh --onboard`.
 
-The weekly conformance scan (`conformance.yml`) checks each consumer against this list. It keeps one issue, "airia-ci standard drift", in any consumer that falls short, and closes it once nothing drifts.
+The weekly conformance scan (`conformance.yml`) checks each consumer against this list. It prints how many lines each consumer falls short by in its run summary (the lines themselves only in a local `--details` run, since the logs are public), and files no GitHub issue.
 
 ## Skip heavy jobs on a docs-only or records-only pull request
 
