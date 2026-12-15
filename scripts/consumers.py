@@ -3,7 +3,7 @@
 """Every repository that calls airia-ci, and whether it calls `@main`.
 
     python3 scripts/consumers.py AIRIA-Systems-GmbH tumma72
-    python3 scripts/consumers.py --conformance [--dry-run] AIRIA-Systems-GmbH tumma72
+    python3 scripts/consumers.py --conformance AIRIA-Systems-GmbH tumma72
 
 Run it with your own `gh` login at release time: it reads private repositories
 of every owner given, which no token in this repository can. Consumers call
@@ -13,23 +13,21 @@ the exit code is 1. AIRIA-DevTools and AIRIA-process sat on the frozen `ci-v2`
 unnoticed until 2026-10-05.
 
 `--conformance` also reads each consumer's workflows, pyproject.toml, uv.lock
-and default-branch ruleset against the AIRIA standard (pins.toml), and keeps
-ONE issue per consumer, titled "airia-ci standard drift", saying what drifts:
-it is opened, rewritten by every scan, and closed once nothing drifts. What
-counts: a pin on a `ci-vN` tag instead of `@main`; no workflow calling reusable-python-gate.yml;
+and default-branch ruleset against the AIRIA standard (pins.toml), and prints
+what drifts under each consumer. It writes nothing to any consumer: it files no
+GitHub issue (Andrea, 2026-12-15: work is tracked as airia Backlog Items, never
+as GitHub issues). What counts: a pin on a `ci-vN` tag instead of `@main`; no workflow calling reusable-python-gate.yml;
 `<job> / gate` or the Claude review missing from the required checks; a
 bypass actor (none of the ruleset lines for a repository in pins.toml's `ruleset-exclusions`); a job of a pull_request/push workflow that calls no airia-ci
 workflow or action (a hand-rolled job, unless pins.toml excludes it); a coverage floor under the standard's, or `--no-cov`; a gate
 tool run unpinned or locked below its pin; a type checker the standard does
-not accept. `--dry-run` prints each issue instead of writing it. The scan
-needs PyYAML (it parses the workflows) and a login that can read every
-consumer's rulesets and write its issues. `conformance.yml` runs it weekly.
+not accept. The scan needs PyYAML (it parses the workflows) and a login that
+can read every consumer's contents and rulesets. `conformance.yml` runs it weekly.
 """
 
 from __future__ import annotations
 
 import argparse
-import datetime
 import functools
 import importlib.util
 import json
@@ -44,7 +42,6 @@ HARNESS = "AIRIA-Systems-GmbH/airia-ci"
 USES = re.compile(re.escape(HARNESS) + r"/(\S+?)@(\S+)")
 CURRENT = "main"
 HERE = Path(__file__).resolve().parent
-TITLE = "airia-ci standard drift"
 
 
 def load(name: str, path: Path):
@@ -236,48 +233,11 @@ def drift(repo: str) -> list[str]:
     return found
 
 
-def file_issue(repo: str, reasons: list[str], dry_run: bool) -> str:
-    """Open, rewrite or close the consumer's one drift issue; return what was done."""
-    today = datetime.date.today().isoformat()
-    body = "\n".join([
-        f"airia-ci's conformance scan of {today} found this repository short of the AIRIA standard "
-        "(pins.toml and reusable-python-gate.yml in AIRIA-Systems-GmbH/airia-ci). A project may add to the "
-        "standard, never weaken it.",
-        "",
-        *[f"- [ ] {r}" for r in reasons],
-        "",
-        "How to adopt it: https://github.com/AIRIA-Systems-GmbH/airia-ci/blob/main/HOWTO.md#adopt-the-standard. "
-        "Every scan rewrites this issue, and closes it once nothing drifts.",
-    ])
-    if dry_run:
-        return f"would file:\n{body}" if reasons else "would close any open drift issue"
-    p = gh("issue", "list", "--repo", repo, "--state", "open", "--limit", "200", "--json", "number,title")
-    if p.returncode:
-        raise RuntimeError(f"cannot list {repo}'s issues: {p.stderr.strip()}")
-    numbers = [str(i["number"]) for i in json.loads(p.stdout) if i["title"] == TITLE]
-    if not reasons:
-        for n in numbers:
-            c = gh("issue", "close", n, "--repo", repo, "--comment", f"No drift from the AIRIA standard as of {today}.")
-            if c.returncode:
-                raise RuntimeError(f"cannot close {repo}#{n}: {c.stderr.strip()}")
-        return f"closed #{numbers[0]}" if numbers else "no drift"
-    if numbers:
-        c = gh("issue", "edit", numbers[0], "--repo", repo, "--body", body)
-        done = f"rewrote #{numbers[0]}"
-    else:
-        c = gh("issue", "create", "--repo", repo, "--title", TITLE, "--body", body)
-        done = f"opened {c.stdout.strip()}"
-    if c.returncode:
-        raise RuntimeError(f"cannot write {repo}'s drift issue: {c.stderr.strip()}")
-    return done
-
-
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("owners", nargs="+", help="organizations or users whose repositories to scan")
     ap.add_argument("--conformance", action="store_true",
-                    help="also check each consumer against the standard and keep its drift issue")
-    ap.add_argument("--dry-run", action="store_true", help="with --conformance: print each issue, write none")
+                    help="also check each consumer against the standard and print what drifts")
     args = ap.parse_args(argv)
     try:
         rows = [(repo, *pin) for owner in args.owners for repo in repositories(owner)
@@ -299,7 +259,9 @@ def main(argv: list[str] | None = None) -> int:
         try:
             reasons = drift(repo)
             drifting += bool(reasons)
-            print(f"{repo}\t{len(reasons)} drift\t{file_issue(repo, reasons, args.dry_run)}")
+            print(f"{repo}\t{len(reasons)} drift")
+            for reason in reasons:
+                print(f"- {reason}")
         except RuntimeError as exc:
             failed += 1
             print(f"error: {repo}: {exc}", file=sys.stderr)

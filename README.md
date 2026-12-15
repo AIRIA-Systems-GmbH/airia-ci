@@ -79,7 +79,7 @@ Callers call `@main`, never a pinned tag (Andrea, 2026-10-20): a merged fix reac
 - **The `ci-vN` tags are frozen history** and no longer move: `ci-v5` stays at `62b3606` (`ci-v5.4`). Inside a tag the workflows call their actions at that same tag, so moving one past #56 would give its callers main's actions under the tag's workflows. A frozen caller moves to `@main` ([HOWTO.md](HOWTO.md#upgrade-to-a-new-major) lists what each tag asks of it).
 - **No tag is cut or moved:** #63 deleted `release.yml` and the *Look for a newer airia-ci major* step. The frozen tags keep their own copy of that step, which only warns once a `ci-v6` exists, and none will.
 
-`conformance.yml` runs `scripts/consumers.py --conformance` weekly. It keeps one "airia-ci standard drift" issue in each consumer that falls short of the standard, and it needs the `CONFORMANCE_TOKEN` secret (see its header).
+`conformance.yml` runs `scripts/consumers.py --conformance` weekly. It prints, in the run summary, what drifts from the standard in each consumer; it files no GitHub issue. It needs the `CONFORMANCE_TOKEN` secret (see its header).
 
 `scripts/consumers.py` lists every caller and flags one pinned to a `ci-vN` tag instead of `@main`; `scripts/canary.py` proves `@claude` answers on a consumer PR.
 

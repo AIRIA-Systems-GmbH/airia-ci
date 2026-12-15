@@ -95,7 +95,7 @@ RULESET = {"name": "Restrict Direct Merge on Main", "bypass_actors": [], "rules"
         {"context": "ci / gate"}, {"context": "ci / claude-review / claude-review"}]}}]}
 
 
-def consumer(ci=STANDARD_CI, pyproject=PYPROJECT, lock=LOCK, ruleset=RULESET, issues=(), extra=(), ruff=None, disabled=None):
+def consumer(ci=STANDARD_CI, pyproject=PYPROJECT, lock=LOCK, ruleset=RULESET, extra=(), ruff=None, disabled=None):
     """The fake `gh` of one consumer, o/app; None for a file it does not have.
 
     `disabled` is {name: text} of extra files in .github/workflows (listed, and readable if asked for)."""
@@ -116,9 +116,6 @@ def consumer(ci=STANDARD_CI, pyproject=PYPROJECT, lock=LOCK, ruleset=RULESET, is
         file(".ruff.toml", None),
         ["o/app/rulesets --jq", {"json": [{"name": "Restrict Direct Merge on Main", "id": 7}] if ruleset else []}],
         ["o/app/rulesets/7", {"json": ruleset}],
-        ["issue list", {"json": [{"number": n, "title": t} for n, t in issues]}],
-        ["issue create", {"text": "https://github.com/o/app/issues/12\n"}],
-        ["issue (edit|close)", {"text": ""}],
     ]
 
 
@@ -126,20 +123,13 @@ class Conformance(Scan):
     def scan(self, *flags, **kw):
         return self.run_main(consumer(**kw), "--conformance", *flags, "o")
 
-    def issue_calls(self, r, verb):
-        return [c["args"] for c in r.calls() if c["args"][:2] == ["issue", verb]]
+    def issue_calls(self, r):
+        return [c["args"] for c in r.calls() if c["args"][0] == "issue" or "/issues" in " ".join(c["args"])]
 
-    def test_a_consumer_on_the_standard_has_no_drift_and_its_old_issue_is_closed(self):
-        code, out, err, r = self.scan(issues=[(3, consumers.TITLE), (4, "something else")])
+    def test_a_conforming_consumer_reports_no_drift(self):
+        code, out, err, r = self.scan()
         self.assertEqual(code, 0, out + err)
-        self.assertIn("o/app\t0 drift\tclosed #3", out)
-        self.assertEqual([a[2] for a in self.issue_calls(r, "close")], ["3"])
-        self.assertEqual(self.issue_calls(r, "create") + self.issue_calls(r, "edit"), [])
-
-    def test_a_conforming_consumer_with_no_issue_files_nothing(self):
-        code, out, _, r = self.scan()
-        self.assertEqual(code, 0)
-        self.assertIn("o/app\t0 drift\tno drift", out)
+        self.assertIn("o/app\t0 drift", out)
         self.assertIn("0 of 1 consumers drift from the standard", out)
 
     def test_every_kind_of_drift_lands_in_one_new_issue(self):
@@ -154,9 +144,7 @@ class Conformance(Scan):
                       {"context": "ci / gate"}]}}]}
         code, out, _, r = self.scan(ci=ci, pyproject=pyproject, lock=lock, ruleset=bypass)
         self.assertEqual(code, 1)
-        (create,) = self.issue_calls(r, "create")
-        self.assertEqual(create[create.index("--title") + 1], consumers.TITLE)
-        body = create[create.index("--body") + 1]
+        body = out
         for expected in ("calls airia-ci at `ci-v2`, not `@main`",
                          "runs ruff unpinned",
                          "uv.lock resolves ruff 0.1.0, below the pinned",
@@ -171,17 +159,17 @@ class Conformance(Scan):
                          "`ci / claude-review / claude-review` is not a required check"):
             with self.subTest(expected=expected):
                 self.assertIn(expected, body)
-        self.assertIn("o/app\t12 drift\topened https://github.com/o/app/issues/12", out)
+        self.assertIn("o/app\t12 drift", out)
 
     def test_a_workflow_that_is_not_valid_yaml_drifts_and_the_scan_goes_on(self):
-        code, out, err, _ = self.scan("--dry-run", ci="on: [push\njobs: {\n  ci:\n    uses: AIRIA-Systems-GmbH/airia-ci/.github/workflows/reusable-python-gate.yml@main\n")
+        code, out, err, _ = self.scan(ci="on: [push\njobs: {\n  ci:\n    uses: AIRIA-Systems-GmbH/airia-ci/.github/workflows/reusable-python-gate.yml@main\n")
         self.assertEqual(code, 1, err)
         self.assertIn(".github/workflows/ci.yml is not valid YAML", out)
         self.assertNotIn("error:", err)
 
     def test_a_file_github_does_not_run_is_not_scanned(self):
         # `x.yml.disabled` is switched off: its hand-rolled job and its broken YAML are not the consumer's drift.
-        code, out, err, r = self.scan("--dry-run", disabled={
+        code, out, err, r = self.scan(disabled={
             "x.yml.disabled": "on: push\njobs:\n  build:\n    runs-on: x\n    steps:\n      - run: make\n",
             "y.yml.disabled": "on: [push\njobs: {\n"})
         self.assertEqual(code, 0, err)
@@ -193,20 +181,20 @@ class Conformance(Scan):
 
     def test_a_consumers_workflows_are_fetched_once_however_many_checks_read_them(self):
         # pins(), hand_rolled(), invalid_workflows() and drift() all read them: one list call, one read per file.
-        _, _, _, r = self.scan("--dry-run")
+        _, _, _, r = self.scan()
         fetches = [c["args"][1] for c in r.calls() if c["args"][0] == "api" and "/contents/.github/workflows" in c["args"][1]]
         self.assertEqual(fetches, ["repos/o/app/contents/.github/workflows",
                                    "repos/o/app/contents/.github/workflows/ci.yml"])
 
     def test_a_planted_hand_rolled_job_is_the_only_drift_reported(self):
         ci = STANDARD_CI + "  rust:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: cargo test\n"
-        code, out, _, _ = self.scan("--dry-run", ci=ci)
+        code, out, _, _ = self.scan(ci=ci)
         self.assertEqual(code, 1)
         self.assertIn("o/app\t1 drift", out)
         self.assertIn(".github/workflows/ci.yml job `rust` is hand-rolled", out)
 
     def test_a_repository_without_a_ruleset_drifts_unless_pins_toml_excludes_it(self):
-        code, out, _, _ = self.scan("--dry-run", ruleset=None)
+        code, out, _, _ = self.scan(ruleset=None)
         self.assertEqual(code, 1)
         self.assertIn("no 'Restrict Direct Merge on Main' ruleset: run `init.py protect`", out)
 
@@ -215,7 +203,7 @@ class Conformance(Scan):
         ci = STANDARD_CI + "  rust:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: cargo test\n"
         standard = {**consumers.PINS["standard"], "ruleset-exclusions": ["o/app"]}
         with mock.patch.dict(consumers.PINS, {"standard": standard}):
-            code, out, _, r = self.scan("--dry-run", ci=ci, ruleset=None)
+            code, out, _, r = self.scan(ci=ci, ruleset=None)
         self.assertEqual(code, 1)
         self.assertIn("o/app\t1 drift", out)
         self.assertIn("job `rust` is hand-rolled", out)
@@ -224,31 +212,21 @@ class Conformance(Scan):
 
     def test_a_narrowed_ruff_floor_drifts(self):
         # The root configuration, as the gate reads it: a ruff.toml wins over pyproject.toml.
-        code, out, _, r = self.scan(ruff="[lint]\nselect = ['E', 'F']\n[lint.per-file-ignores]\n'src/*' = ['F401']\n")
+        code, out, _, _ = self.scan(ruff="[lint]\nselect = ['E', 'F']\n[lint.per-file-ignores]\n'src/*' = ['F401']\n")
         self.assertEqual(code, 1)
-        body = self.issue_calls(r, "create")[0][-1]
-        self.assertIn("ruff floor: ruff.toml: ruff does not enable the floor's B006, B008, C401", body)
-        self.assertIn("ruff floor: ruff.toml: per-file-ignores 'src/*' switches off the floor's F401", body)
+        self.assertIn("- ruff floor: ruff.toml: ruff does not enable the floor's B006, B008, C401", out)
+        self.assertIn("- ruff floor: ruff.toml: per-file-ignores 'src/*' switches off the floor's F401", out)
 
     def test_a_ruff_that_cannot_check_the_floor_is_reported_as_drift(self):
         with mock.patch.dict(os.environ, {"FAKE_RUFF_FAIL": "--show-settings"}):
-            code, _, _, r = self.scan()
+            code, out, _, _ = self.scan()
         self.assertEqual(code, 1)
-        self.assertIn("ruff floor not checked: `ruff check --show-settings", self.issue_calls(r, "create")[0][-1])
-
-    def test_an_open_drift_issue_is_rewritten_not_duplicated(self):
-        code, out, _, r = self.scan(ruleset=None, issues=[(3, consumers.TITLE)])
-        self.assertEqual(code, 1)
-        (edit,) = self.issue_calls(r, "edit")
-        self.assertEqual(edit[2], "3")
-        self.assertIn("run `init.py protect`", edit[edit.index("--body") + 1])
-        self.assertEqual(self.issue_calls(r, "create"), [])
-        self.assertIn("rewrote #3", out)
+        self.assertIn("ruff floor not checked: `ruff check --show-settings", out)
 
     def test_a_repository_with_its_own_gates_is_not_on_the_standard(self):
         own = "on:\n  pull_request:\njobs:\n  review:\n    uses: AIRIA-Systems-GmbH/airia-ci/.github/workflows/" \
               "reusable-claude-review.yml@main\n"
-        code, out, _, _ = self.scan("--dry-run", ci=own, lock=None)
+        code, out, _, _ = self.scan(ci=own, lock=None)
         self.assertEqual(code, 1)
         self.assertIn("no pull-request workflow calls `reusable-python-gate.yml`", out)
         self.assertIn("no uv.lock", out)
@@ -257,20 +235,20 @@ class Conformance(Scan):
 
     def test_mypy_strict_outside_its_one_repository_drifts(self):
         ci = STANDARD_CI + "    with:\n      type-checker: mypy-strict\n"
-        code, out, _, _ = self.scan("--dry-run", ci=ci)
+        code, out, _, _ = self.scan(ci=ci)
         self.assertEqual(code, 1)
         self.assertIn("accepted only where it was already the gate", out)
 
-    def test_a_dry_run_prints_and_writes_nothing(self):
-        code, out, _, r = self.scan("--dry-run", ruleset=None)
+    def test_a_drifting_consumer_gets_no_github_issue(self):
+        # Work is tracked as airia Backlog Items, never as GitHub issues (Andrea, 2026-12-15):
+        # the scan reports drift in its own output and writes nothing to the consumer.
+        code, out, _, r = self.scan(ruleset=None)
         self.assertEqual(code, 1)
-        self.assertIn("would file:", out)
-        self.assertEqual([c for c in r.calls() if c["args"][0] == "issue"], [])
-        code, out, _, _ = self.scan("--dry-run")
-        self.assertIn("would close any open drift issue", out)
+        self.assertIn("o/app\t1 drift\n- no 'Restrict Direct Merge on Main' ruleset", out)
+        self.assertEqual(self.issue_calls(r), [])
 
     def test_a_repository_without_pyproject_is_checked_for_pin_and_ruleset_only(self):
-        code, out, _, _ = self.scan("--dry-run", pyproject=None)
+        code, out, _, _ = self.scan(pyproject=None)
         self.assertEqual(code, 1)
         self.assertIn("no pyproject.toml: only the pin and the ruleset are checked", out)
         self.assertNotIn("uv.lock", out)
@@ -280,23 +258,12 @@ class Conformance(Scan):
             "cannot read o/app/pyproject.toml: HTTP 403": ["o/app/contents/pyproject.toml", {"exit": 1, "stderr": "HTTP 403"}],
             "cannot list o/app's rulesets: HTTP 403": ["o/app/rulesets --jq", {"exit": 1, "stderr": "HTTP 403"}],
             "cannot read o/app's ruleset: HTTP 404": ["o/app/rulesets/7", {"exit": 1, "stderr": "HTTP 404"}],
-            "cannot list o/app's issues: HTTP 410": ["issue list", {"exit": 1, "stderr": "HTTP 410"}],
-            "cannot write o/app's drift issue: HTTP 422": ["issue create", {"exit": 1, "stderr": "HTTP 422"}],
         }
         for message, rule in failing.items():
             with self.subTest(message):
-                code, _, err, _ = self.run_main(consumer(ruleset=None if "write" in message else RULESET,
-                                                         extra=[rule]), "--conformance", "o")
+                code, _, err, _ = self.run_main(consumer(extra=[rule]), "--conformance", "o")
                 self.assertEqual(code, 2)
                 self.assertIn(message, err)
-
-    def test_a_failed_close_is_an_error_not_a_close(self):
-        code, out, err, _ = self.run_main(consumer(issues=[(3, consumers.TITLE)],
-                                                   extra=[["issue close", {"exit": 1, "stderr": "HTTP 403"}]]),
-                                          "--conformance", "o")
-        self.assertEqual(code, 2)
-        self.assertIn("cannot close o/app#3: HTTP 403", err)
-        self.assertNotIn("closed #3", out)
 
     def test_one_unreadable_consumer_does_not_stop_the_others(self):
         rules = [
@@ -311,7 +278,7 @@ class Conformance(Scan):
         code, out, err, _ = self.run_main(rules, "--conformance", "o")
         self.assertEqual(code, 2)
         self.assertIn("error: o/bad: cannot list o/bad's rulesets: HTTP 403", err)
-        self.assertIn("o/app\t0 drift\tno drift", out)
+        self.assertIn("o/app\t0 drift", out)
         self.assertIn("0 of 2 consumers drift from the standard; 1 could not be scanned", out)
 
     def test_the_scheduled_scan_fails_without_its_token(self):
@@ -327,7 +294,7 @@ class Conformance(Scan):
         (r.tmp / "pins.toml").write_text('[harness]\npyyaml = "6.0.3"\n[tools]\nruff = "0.17.0"\n')
         (r.tmp / "scripts").mkdir()
         r.tool("uv", '#!/bin/sh\necho "uv $*" > "$(dirname "$0")/uv-args"\necho "1 of 1 consumers drift"\nexit 1\n')
-        p = r.run(ROOT / ".github/workflows/conformance.yml", "Scan every consumer and keep its drift issue")
+        p = r.run(ROOT / ".github/workflows/conformance.yml", "Scan every consumer and report its drift")
         self.assertEqual(p.returncode, 1)
         self.assertIn("--with pyyaml==6.0.3 --with ruff==0.17.0 python3 scripts/consumers.py --conformance "
                       "AIRIA-Systems-GmbH tumma72",
