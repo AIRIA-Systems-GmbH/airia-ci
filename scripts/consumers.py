@@ -3,7 +3,7 @@
 """Every repository that calls airia-ci, and whether it calls `@main`.
 
     python3 scripts/consumers.py AIRIA-Systems-GmbH tumma72
-    python3 scripts/consumers.py --conformance AIRIA-Systems-GmbH tumma72
+    python3 scripts/consumers.py --conformance [--details] AIRIA-Systems-GmbH tumma72
 
 Run it with your own `gh` login at release time: it reads private repositories
 of every owner given, which no token in this repository can. Consumers call
@@ -14,9 +14,11 @@ unnoticed until 2026-10-05.
 
 `--conformance` also reads each consumer's workflows, pyproject.toml, uv.lock
 and default-branch ruleset against the AIRIA standard (pins.toml), and prints
-what drifts under each consumer. It writes nothing to any consumer: it files no
-GitHub issue (Andrea, 2026-12-15: work is tracked as airia Backlog Items, never
-as GitHub issues). What counts: a pin on a `ci-vN` tag instead of `@main`; no workflow calling reusable-python-gate.yml;
+how many lines drift in each consumer; `--details` prints the lines too. It
+writes nothing to any consumer: it files no GitHub issue (Andrea, 2026-12-15:
+work is tracked as airia Backlog Items, never as GitHub issues). airia-ci is
+public, so its run logs are too: the weekly run prints counts only, never a
+private consumer's configuration. What counts: a pin on a `ci-vN` tag instead of `@main`; no workflow calling reusable-python-gate.yml;
 `<job> / gate` or the Claude review missing from the required checks; a
 bypass actor (none of the ruleset lines for a repository in pins.toml's `ruleset-exclusions`); a job of a pull_request/push workflow that calls no airia-ci
 workflow or action (a hand-rolled job, unless pins.toml excludes it); a coverage floor under the standard's, or `--no-cov`; a gate
@@ -237,7 +239,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("owners", nargs="+", help="organizations or users whose repositories to scan")
     ap.add_argument("--conformance", action="store_true",
-                    help="also check each consumer against the standard and print what drifts")
+                    help="also check each consumer against the standard and print how much drifts")
+    ap.add_argument("--details", action="store_true",
+                    help="with --conformance: print every drift line too (a local run: never in a public log)")
     args = ap.parse_args(argv)
     try:
         rows = [(repo, *pin) for owner in args.owners for repo in repositories(owner)
@@ -260,8 +264,8 @@ def main(argv: list[str] | None = None) -> int:
             reasons = drift(repo)
             drifting += bool(reasons)
             print(f"{repo}\t{len(reasons)} drift")
-            for reason in reasons:
-                print(f"- {reason}")
+            for reason in reasons if args.details else []:
+                print("- " + " ".join(reason.split()))  # one line each: a consumer's text never starts a new one
         except RuntimeError as exc:
             failed += 1
             print(f"error: {repo}: {exc}", file=sys.stderr)

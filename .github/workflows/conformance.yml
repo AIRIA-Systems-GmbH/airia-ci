@@ -4,9 +4,11 @@
 name: conformance
 
 # Every consumer against the AIRIA standard, weekly: scripts/consumers.py
-# --conformance prints what drifts in each consumer to this run's summary. It
-# writes nothing to any consumer and files no GitHub issue (Andrea,
-# 2026-12-15: work is tracked as airia Backlog Items). It reads private
+# --conformance prints how many lines drift in each consumer to this run's
+# summary: counts only, as this repository and its logs are public (run it
+# locally with --details for the lines). It writes nothing to any consumer and
+# files no GitHub issue (Andrea, 2026-12-15: work is tracked as airia Backlog
+# Items). It reads private
 # repositories of two owners and their rulesets, which this repository's
 # GITHUB_TOKEN cannot: it needs CONFORMANCE_TOKEN, a token with read access to
 # contents and administration on every consumer. Without it the run fails and

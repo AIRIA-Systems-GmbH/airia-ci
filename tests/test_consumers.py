@@ -121,7 +121,7 @@ def consumer(ci=STANDARD_CI, pyproject=PYPROJECT, lock=LOCK, ruleset=RULESET, ex
 
 class Conformance(Scan):
     def scan(self, *flags, **kw):
-        return self.run_main(consumer(**kw), "--conformance", *flags, "o")
+        return self.run_main(consumer(**kw), "--conformance", "--details", *flags, "o")
 
     def issue_calls(self, r):
         return [c["args"] for c in r.calls() if c["args"][0] == "issue" or "/issues" in " ".join(c["args"])]
@@ -246,6 +246,13 @@ class Conformance(Scan):
         self.assertEqual(code, 1)
         self.assertIn("o/app\t1 drift\n- no 'Restrict Direct Merge on Main' ruleset", out)
         self.assertEqual(self.issue_calls(r), [])
+
+    def test_without_details_only_the_count_is_printed(self):
+        # airia-ci's run logs are public: the weekly run must not print a private consumer's configuration.
+        code, out, _, _ = self.run_main(consumer(ruleset=None), "--conformance", "o")
+        self.assertEqual(code, 1)
+        self.assertIn("o/app\t1 drift", out)
+        self.assertNotIn("ruleset", out)
 
     def test_a_repository_without_pyproject_is_checked_for_pin_and_ruleset_only(self):
         code, out, _, _ = self.scan(pyproject=None)
