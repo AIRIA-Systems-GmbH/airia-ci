@@ -97,7 +97,7 @@ permissions: {}
 
 jobs:
   plan:
-    runs-on: ${{ fromJSON(inputs.runner) }}
+    runs-on: ${{ fromJSON(format(contains(inputs.runner, '"thor"') && vars.CI_POOL || inputs.runner, github.run_id)) }}
     timeout-minutes: 15
     permissions:
       contents: read
