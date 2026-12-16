@@ -234,7 +234,7 @@ on:
 
 jobs:
   claude-review:
-    runs-on: ${{ fromJSON(inputs.runner) }}
+    runs-on: ${{ fromJSON(format(contains(inputs.runner, '"thor"') && vars.CI_POOL || inputs.runner, github.run_id)) }}
     timeout-minutes: 45
     permissions:
       contents: read # the push boundary: `github_token` below is this token
