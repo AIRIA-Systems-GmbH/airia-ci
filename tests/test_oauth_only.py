@@ -142,9 +142,9 @@ class OurCallersAndInitPassOnlyTheTokens(unittest.TestCase):
         init = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(init)
         self.assertNotIn(KEY, (ROOT / "scripts/init.py").read_text())
-        review = init.REVIEW_JOB.format(needs="gates", harness=init.HARNESS, tag=init.TAG, runner=init.THOR)
-        gate = init.PYTHON_GATE.format(branch="main", harness=init.HARNESS, tag=init.TAG, runner=init.THOR)
-        respond = init.RESPOND.format(harness=init.HARNESS, tag=init.TAG, runner=init.THOR, gate="ci.yml")
+        review = init.REVIEW_JOB.format(needs="gates", harness=init.HARNESS, tag=init.TAG, runner=init.POOL)
+        gate = init.PYTHON_GATE.format(branch="main", harness=init.HARNESS, tag=init.TAG, runner=init.POOL)
+        respond = init.RESPOND.format(harness=init.HARNESS, tag=init.TAG, runner=init.POOL, gate="ci.yml")
         for name, text in (("review", review), ("gate", gate)):
             with self.subTest(caller=name):
                 self.assertIn("CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}", text)

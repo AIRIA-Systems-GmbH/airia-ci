@@ -198,7 +198,7 @@ on:
           or any outside the organization, passes '["ubuntu-24.04"]'.
         required: false
         type: string
-        default: '["self-hosted","linux","x64","thor"]'
+        default: '["self-hosted","linux","x64","pool"]'
       extra-deny:
         description: >-
           Extra permission-deny rules for this repository, one per line, in
@@ -234,7 +234,7 @@ on:
 
 jobs:
   claude-review:
-    runs-on: ${{ fromJSON(format(contains(inputs.runner, '"thor"') && vars.CI_POOL || inputs.runner, github.run_id)) }}
+    runs-on: ${{ fromJSON(format((contains(inputs.runner, '"pool"') || contains(inputs.runner, '"thor"')) && vars.CI_POOL || inputs.runner, github.run_id)) }}
     timeout-minutes: 45
     permissions:
       contents: read # the push boundary: `github_token` below is this token

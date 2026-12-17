@@ -78,7 +78,7 @@ class Shape(unittest.TestCase):
 
     def test_the_inputs_and_their_defaults(self):
         self.assertEqual(set(CALL["inputs"]), {"runner", "index-url", "recipients"})
-        self.assertEqual(json.loads(CALL["inputs"]["runner"]["default"]), ["self-hosted", "linux", "x64", "thor"])
+        self.assertEqual(json.loads(CALL["inputs"]["runner"]["default"]), ["self-hosted", "linux", "x64", "pool"])
         self.assertEqual(CALL["inputs"]["recipients"]["default"], "bump-recipients.toml")
         self.assertTrue((ROOT / CALL["inputs"]["recipients"]["default"]).is_file())
         self.assertEqual(CALL["inputs"]["index-url"]["default"], "https://pypi.de.airia.systems/simple/")

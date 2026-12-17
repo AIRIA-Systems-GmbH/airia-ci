@@ -8,7 +8,7 @@
 # Installs one actions-runner instance into /home/runner/r-<slug>-<index>.
 # Persistent (NOT --ephemeral): see runners/POLICY.md.
 set -euo pipefail
-REPO="$1"; IDX="$2"; LABELS="${3:-thor,linux,x64}"; LANE="${4:-}"
+REPO="$1"; IDX="$2"; LABELS="${3:-pool,thor,linux,x64}"; LANE="${4:-}"
 # Token is read from stdin so it never appears in argv / ps / shell history.
 read -r TOKEN
 SLUG="$(echo "$REPO" | tr '/' '-' | tr '[:upper:]' '[:lower:]')"

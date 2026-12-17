@@ -548,7 +548,7 @@ class MainRetests(Base):
         self.assertEqual((pool["peak_queue"]["jobs_near_peak"], pool["peak_queue"]["median"]), (1, 3.0))
 
     def test_online_runners_of_the_pool_are_counted_and_an_unreadable_list_is_said_not_hidden(self):
-        def runner(name, status, label="thor"):
+        def runner(name, status, label="pool"):
             return {"name": name, "status": status, "labels": [{"name": label}]}
 
         # the pool is registered per repository: the org list is empty and must not read as zero
@@ -569,7 +569,7 @@ class MainRetests(Base):
     def test_the_report_has_the_three_sections(self):
         rep, _, _ = self.report(self.api(), repos=(REPO,))
         text = ctr.render(rep)
-        for heading in ("## Push-to-main runs", "## PR runs per merged PR", "## Pool `thor`"):
+        for heading in ("## Push-to-main runs", "## PR runs per merged PR", "## Pool `pool`"):
             self.assertIn(heading, text)
 
 

@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 AIRIA Systems GmbH
 # SPDX-License-Identifier: Apache-2.0
 #
-# The reusable workflows run on the AIRIA self-hosted Thor pool.
+# The reusable workflows run on the AIRIA self-hosted CI pool (label `pool`; `thor` is its old name, kept until every caller moved).
 self-hosted-runner:
-  labels: [thor]
+  labels: [pool, thor]
 
 # job.workflow_ref / job.workflow_sha name the reusable workflow a job runs
 # from (GitHub's contexts reference, "job context"); actionlint 1.7.12 does not

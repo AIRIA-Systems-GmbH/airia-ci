@@ -214,7 +214,7 @@ on:
           or any outside the organization, passes '["ubuntu-24.04"]'.
         required: false
         type: string
-        default: '["self-hosted","linux","x64","thor"]'
+        default: '["self-hosted","linux","x64","pool"]'
       pytest-workers:
         description: >-
           pytest-xdist workers for the test job (`-n N`): a positive whole number or `auto`.
@@ -353,7 +353,7 @@ permissions: {}
 
 jobs:
   changes:
-    runs-on: ${{ fromJSON(format(contains(inputs.runner, '"thor"') && vars.CI_POOL || inputs.runner, github.run_id)) }}
+    runs-on: ${{ fromJSON(format((contains(inputs.runner, '"pool"') || contains(inputs.runner, '"thor"')) && vars.CI_POOL || inputs.runner, github.run_id)) }}
     permissions:
       contents: read
     outputs:
@@ -468,7 +468,7 @@ jobs:
   lint:
     needs: [changes]
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.scope != 'records'
-    runs-on: ${{ fromJSON(format(contains(inputs.runner, '"thor"') && vars.CI_POOL || inputs.runner, github.run_id)) }}
+    runs-on: ${{ fromJSON(format((contains(inputs.runner, '"pool"') || contains(inputs.runner, '"thor"')) && vars.CI_POOL || inputs.runner, github.run_id)) }}
     permissions:
       contents: read
     steps:
@@ -572,7 +572,7 @@ jobs:
     name: test ${{ matrix.python || '(.python-version)' }}${{ needs.changes.outputs.shards > 1 && format(' shard {0}/{1}', matrix.shard, needs.changes.outputs.shards) || '' }}
     needs: [changes]
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ fromJSON(format(contains(inputs.runner, '"thor"') && vars.CI_POOL || inputs.runner, github.run_id)) }}
+    runs-on: ${{ fromJSON(format((contains(inputs.runner, '"pool"') || contains(inputs.runner, '"thor"')) && vars.CI_POOL || inputs.runner, github.run_id)) }}
     permissions:
       contents: read
     strategy:
@@ -850,7 +850,7 @@ jobs:
     needs: [changes, test]
     # Only a sharded run has partial figures to combine; `gate` accepts the skip at shards = 1.
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.scope != 'records' && needs.changes.outputs.shards > 1
-    runs-on: ${{ fromJSON(format(contains(inputs.runner, '"thor"') && vars.CI_POOL || inputs.runner, github.run_id)) }}
+    runs-on: ${{ fromJSON(format((contains(inputs.runner, '"pool"') || contains(inputs.runner, '"thor"')) && vars.CI_POOL || inputs.runner, github.run_id)) }}
     permissions:
       contents: read
     strategy:
@@ -911,7 +911,7 @@ jobs:
           jq -e --argjson floor "$FLOOR" '.totals.percent_covered >= $floor' "$report" > /dev/null
 
   security:
-    runs-on: ${{ fromJSON(format(contains(inputs.runner, '"thor"') && vars.CI_POOL || inputs.runner, github.run_id)) }}
+    runs-on: ${{ fromJSON(format((contains(inputs.runner, '"pool"') || contains(inputs.runner, '"thor"')) && vars.CI_POOL || inputs.runner, github.run_id)) }}
     permissions:
       contents: read
     steps:
@@ -947,7 +947,7 @@ jobs:
   gate:
     needs: [changes, lint, test, coverage, security]
     if: always()
-    runs-on: ${{ fromJSON(format(contains(inputs.runner, '"thor"') && vars.CI_POOL || inputs.runner, github.run_id)) }}
+    runs-on: ${{ fromJSON(format((contains(inputs.runner, '"pool"') || contains(inputs.runner, '"thor"')) && vars.CI_POOL || inputs.runner, github.run_id)) }}
     permissions: {}
     steps:
       - name: Every gate succeeded

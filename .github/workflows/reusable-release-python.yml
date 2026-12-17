@@ -140,7 +140,7 @@ on:
           index is internal-only.
         required: false
         type: string
-        default: '["self-hosted","linux","x64","thor"]'
+        default: '["self-hosted","linux","x64","pool"]'
     secrets:
       AIRIA_PYPI_PASSWORD:
         description: >-

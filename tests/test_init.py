@@ -163,7 +163,7 @@ class Init(unittest.TestCase):
         ci = self.file(".github/workflows/ci.yml")
         self.assertTrue(ci.startswith(CI), "the gates are left as they were")
         self.assertIn("needs: [lint, tests]", ci)
-        self.assertIn(f"runner: '{init.THOR}'", ci)
+        self.assertIn(f"runner: '{init.POOL}'", ci)
         self.assertIn("gate-workflow: ci.yml", self.file(".github/workflows/claude.yml"))
         self.assertEqual(self.call("secret set"), [], "an existing secret is kept")
         body = json.loads(self.call("-X POST")[0]["files"]["stdin"])
@@ -315,7 +315,7 @@ class Init(unittest.TestCase):
 
     def test_the_standard_caller_grants_every_permission_the_gate_and_its_review_request(self):
         caller = yaml.safe_load(init.PYTHON_GATE.format(branch="main", harness=init.HARNESS, tag=init.TAG,
-                                                        runner=init.THOR))["jobs"]["ci"]["permissions"]
+                                                        runner=init.POOL))["jobs"]["ci"]["permissions"]
         wf = ROOT / ".github/workflows"
         called = [*yaml.safe_load((wf / "reusable-python-gate.yml").read_text())["jobs"].values(),
                   *yaml.safe_load((wf / "reusable-claude-review.yml").read_text())["jobs"].values()]
