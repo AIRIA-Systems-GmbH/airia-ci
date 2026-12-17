@@ -30,7 +30,7 @@ PINS = tomllib.loads((ROOT / "pins.toml").read_text())
 INDEX = "https://pypi.de.airia.systems/simple/"
 REFUSE = "Refuse a GitHub-hosted runner"
 PUBLISH = "Install airia-release and publish the package"
-THOR = '["self-hosted","linux","x64","thor"]'
+POOL = '["self-hosted","linux","x64","pool"]'
 
 # Records every invocation. `venv .release` plants the fake airia-release where
 # the workflow executes it, so the test's fake is what publish runs.
@@ -95,8 +95,8 @@ class Shape(unittest.TestCase):
         self.assertEqual(CALL["inputs"]["airia-release-version"]["default"], PINS["release"]["airia-release"])
         self.assertIs(CALL["inputs"]["dry-run"]["default"], True)
         self.assertIs(CALL["inputs"]["index-upload"]["default"], True)
-        self.assertEqual(json.loads(CALL["inputs"]["runner"]["default"]), ["self-hosted", "linux", "x64", "thor"])
-        self.assertEqual(CALL["inputs"]["runner"]["default"], THOR)
+        self.assertEqual(json.loads(CALL["inputs"]["runner"]["default"]), ["self-hosted", "linux", "x64", "pool"])
+        self.assertEqual(CALL["inputs"]["runner"]["default"], POOL)
         for name, spec in CALL["inputs"].items():
             if name != "package":
                 self.assertIs(spec["required"], False)
@@ -239,7 +239,7 @@ class Behaviour(unittest.TestCase):
         return self.r.run(WORKFLOW, PUBLISH, **self.env(**overrides))
 
     def refuse(self, **overrides):
-        env = {"RUNNER": THOR, "RUNNER_ENVIRONMENT": "self-hosted"}
+        env = {"RUNNER": POOL, "RUNNER_ENVIRONMENT": "self-hosted"}
         env.update(overrides)
         return self.r.run(WORKFLOW, REFUSE, **env)
 
@@ -289,7 +289,7 @@ class Behaviour(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn("JSON array", done.stdout)
 
-    def test_the_thor_pool_is_accepted(self):
+    def test_the_pool_is_accepted(self):
         """The default labels are the ones this check allows, so a caller that passes nothing is not refused."""
         done = self.refuse()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

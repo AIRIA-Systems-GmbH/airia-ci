@@ -61,11 +61,11 @@ on:
       runner:
         description: >-
           The runs-on labels, as a JSON array. It must reach the index. The
-          default is the AIRIA Thor pool, which serves only the organization's
+          default is the AIRIA runner pool, which serves only the organization's
           private repositories.
         required: false
         type: string
-        default: '["self-hosted","linux","x64","thor"]'
+        default: '["self-hosted","linux","x64","pool"]'
       index-url:
         description: The internal simple index the plan reads the latest releases from.
         required: false
@@ -97,7 +97,7 @@ permissions: {}
 
 jobs:
   plan:
-    runs-on: ${{ fromJSON(format(contains(inputs.runner, '"thor"') && vars.CI_POOL || inputs.runner, github.run_id)) }}
+    runs-on: ${{ fromJSON(format((contains(inputs.runner, '"pool"') || contains(inputs.runner, '"thor"')) && vars.CI_POOL || inputs.runner, github.run_id)) }}
     timeout-minutes: 15
     permissions:
       contents: read

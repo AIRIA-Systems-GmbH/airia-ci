@@ -134,13 +134,13 @@ on:
         default: true
       runner:
         description: >-
-          The runs-on labels, as a JSON array. The default is the AIRIA Thor
+          The runs-on labels, as a JSON array. The default is the AIRIA runner
           pool, which serves only the organization's private repositories. A
           GitHub-hosted image (ubuntu-*, windows-*, macos-*) is refused: the
           index is internal-only.
         required: false
         type: string
-        default: '["self-hosted","linux","x64","thor"]'
+        default: '["self-hosted","linux","x64","pool"]'
     secrets:
       AIRIA_PYPI_PASSWORD:
         description: >-

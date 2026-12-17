@@ -77,9 +77,9 @@ class TheContract(unittest.TestCase):
         self.assertIn(SECRET_LINE, header)
 
     def test_init_writes_the_secret_on_the_review_callers_and_not_on_the_responder(self):
-        review = init.REVIEW_JOB.format(needs="gates", harness=init.HARNESS, tag=init.TAG, runner=init.THOR)
-        gate = init.PYTHON_GATE.format(branch="main", harness=init.HARNESS, tag=init.TAG, runner=init.THOR)
-        respond = init.RESPOND.format(harness=init.HARNESS, tag=init.TAG, runner=init.THOR, gate="ci.yml")
+        review = init.REVIEW_JOB.format(needs="gates", harness=init.HARNESS, tag=init.TAG, runner=init.POOL)
+        gate = init.PYTHON_GATE.format(branch="main", harness=init.HARNESS, tag=init.TAG, runner=init.POOL)
+        respond = init.RESPOND.format(harness=init.HARNESS, tag=init.TAG, runner=init.POOL, gate="ci.yml")
         self.assertIn(SECRET_LINE, review)
         self.assertIn(SECRET_LINE, gate)
         self.assertNotIn("FALLBACK", respond)

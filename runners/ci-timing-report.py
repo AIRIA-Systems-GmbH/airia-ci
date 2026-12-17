@@ -72,10 +72,10 @@ DEFINITIONS = [
     "PR runs per merged PR = non-skipped pull_request runs of the window per PR number whose PR is merged "
     "(GET pulls/<n>); heads per merged PR = distinct head shas of those runs. Share failed or cancelled = runs that "
     "concluded failure or cancelled (superseded included) over all non-skipped PR runs, by count and by runner-minutes.",
-    "pool = jobs whose runner_name matches a CI_RUNNER_HOSTS prefix (the `thor` pool). Concurrent jobs = jobs running "
+    "pool = jobs whose runner_name matches a CI_RUNNER_HOSTS prefix (the CI pool, label `pool`). Concurrent jobs = jobs running "
     "(started_at..completed_at) at one instant, over every collected run of the window; peak = the maximum. Queue wait "
     "at the peaks = the jobs that started while concurrency was at least 90% of the peak. Online runners = the org's "
-    "runners labelled `thor` that are online when the report runs (not a window figure; `not read` when the token "
+    "runners labelled `pool` that are online when the report runs (not a window figure; `not read` when the token "
     "cannot list them), next to the distinct runners that ran a job in the window.",
 ]
 
@@ -92,7 +92,7 @@ def _load_tree_tested():
 
 tree_tested = _load_tree_tested()
 MAIN_BRANCH = "main"
-POOL_LABEL = "thor"
+POOL_LABEL = "pool"
 
 
 class Fatal(Exception):
@@ -671,7 +671,7 @@ def pool_report(data, hosts, online=None):
 
 
 def online_runners(client, repos):
-    """Online runners labelled `thor`, now, de-duplicated by name over the org list and each repo's list.
+    """Online runners labelled `pool`, now, de-duplicated by name over the org list and each repo's list.
 
     The pool's runners are registered per repository (runners/register.sh), so the org endpoint alone
     would read as zero. A source that cannot be read is named; when no source yields a pool runner the
@@ -692,7 +692,7 @@ def online_runners(client, repos):
         except Fatal as e:
             errors.append(str(e).splitlines()[0][:200])
     if not found:
-        return {"read": False, "error": "; ".join(errors[:3]) or "no runner labelled thor in any list read"}
+        return {"read": False, "error": "; ".join(errors[:3]) or "no runner labelled pool in any list read"}
     return {"read": True, "online": sum(1 for s in found.values() if s == "online"), "registered": len(found),
             "unreadable_sources": len(errors)}
 

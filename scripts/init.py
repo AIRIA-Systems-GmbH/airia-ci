@@ -61,7 +61,7 @@ from pathlib import Path
 TAG = "main"
 HARNESS = "AIRIA-Systems-GmbH/airia-ci/.github/workflows"
 RULESET = "Restrict Direct Merge on Main"
-THOR = '["self-hosted","linux","x64","thor"]'
+POOL = '["self-hosted","linux","x64","pool"]'
 APP_URL = "https://github.com/apps/claude"
 TEMPLATES = "repos/AIRIA-Systems-GmbH/airia-ci/contents/templates/python"
 RAW = "Accept: application/vnd.github.raw"
@@ -514,8 +514,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="wire (default): write the missing files, set the token, offer a ruleset; "
                          "protect: write the standard's canonical ruleset, or rewrite the existing one into it")
     ap.add_argument("--dir", default=".", help="the repository's checkout (default: here)")
-    ap.add_argument("--runner", default=THOR,
-                    help=f"runs-on labels as a JSON array (default: the AIRIA Thor pool, {THOR}); "
+    ap.add_argument("--runner", default=POOL,
+                    help=f"runs-on labels as a JSON array (default: the AIRIA CI pool, {POOL}); "
                          "'[\"ubuntu-24.04\"]' for GitHub's runners, which a public repository "
                          "or one outside AIRIA-Systems-GmbH needs")
     ap.add_argument("--yes", action="store_true", help="answer yes to every question")
