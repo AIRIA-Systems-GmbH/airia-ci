@@ -96,7 +96,7 @@ def fetch(full):
 
 def selfhosted(job):
     lbls = " ".join(job.get("labels") or []).lower()
-    if "self-hosted" in lbls or "thor" in lbls:
+    if "self-hosted" in lbls or "thor" in lbls or "pool" in lbls:
         return True
     rn = (job.get("runner_name") or "").lower()
     return rn.startswith("thor-")
