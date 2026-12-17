@@ -71,7 +71,7 @@ on:
     inputs:
       runner:
         description: >-
-          The runs-on labels, as a JSON array. The default is the AIRIA Thor pool,
+          The runs-on labels, as a JSON array. The default is the AIRIA runner pool,
           which serves only the organization's private repositories; a public one,
           or any outside the organization, passes '["ubuntu-24.04"]'.
         required: false
