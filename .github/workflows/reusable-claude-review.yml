@@ -174,8 +174,9 @@ name: Claude Code Review (shared)
 # `carried`, and its existing comment is linked, not posted again.
 #
 # GREEN MEANS POSTED. Claude's final message is the review, and the last step
-# posts it; the job fails when there is none, or when its findings block is
-# missing or malformed. Before this, `claude-review` went
+# posts it; the job fails when there is none, when its findings block is
+# missing or breaks the schema, or when the block is unreadable and names a
+# blocking severity (airia-ci#219). Before this, `claude-review` went
 # green having posted nothing on AIRIA-process PR #49 and Portfolio-Dashboard
 # PRs #26–#32, and a run asked to post for itself could still end without
 # doing so (Portfolio-Dashboard PR #36). The same-head skip is the one green

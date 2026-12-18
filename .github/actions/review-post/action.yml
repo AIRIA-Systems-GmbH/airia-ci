@@ -22,8 +22,9 @@ description: >-
 # Why: the review's findings used to live inside one issue comment, so no
 # finding had an id, an anchor or a thread that could hold a reply (airia-ci#73).
 # The posting itself is post_review.py beside this file. Fails when there is no
-# review ("green means posted") or when the findings block is missing or
-# malformed.
+# review ("green means posted"), when the findings block is missing, or when it
+# breaks its schema. A block that is not JSON is repaired if it can be; one that
+# stays unreadable fails only if it names a blocking severity (airia-ci#219).
 
 inputs:
   pr:
