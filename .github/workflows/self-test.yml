@@ -89,7 +89,7 @@ jobs:
     # @main, so the review below runs main's, not this PR's: this job is the
     # only one that runs a change to an action before it merges.
     # `unittest` is skipped on a docs-only pull request; this job still runs then.
-    needs: unittest
+    needs: [changes, unittest]
     if: ${{ !cancelled() && needs.unittest.result != 'failure' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -140,11 +140,18 @@ jobs:
         env:
           COLLECTED: ${{ steps.results.outputs.collected }}
           OUT: ${{ runner.temp }}/ci-results
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
         run: |
           cat "$OUT/jobs.md"
           [ "$COLLECTED" -ge 1 ]
-          grep -E '^\| unittest \| success \|' "$OUT/jobs.md"
-          grep -q 'Ran [0-9]* tests' "$OUT"/logs/*.log
+          # Docs only, as `unittest`'s own `if` reads it: it was skipped on purpose, so there is no log (airia-ci#217).
+          if [ "$CHANGES" = success ] && [ "$CODE" = false ]; then
+            grep -E '^\| unittest \| skipped \|' "$OUT/jobs.md"
+          else
+            grep -E '^\| unittest \| success \|' "$OUT/jobs.md"
+            grep -q 'Ran [0-9]* tests' "$OUT"/logs/*.log
+          fi
 
       - id: cli
         uses: ./.github/actions/claude-cli
