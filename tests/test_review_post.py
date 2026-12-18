@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """The review-post action: the review is one summary comment plus one comment per finding.
 
-- the final message ends with an `airia-findings` block; a missing or malformed
-  one fails the job, an empty one posts the summary only;
+- the final message ends with an `airia-findings` block; a missing one fails
+  the job, a malformed one is repaired or else fails it only when it names a
+  blocking severity, an empty one posts the summary only;
 - a finding is an inline comment, a file-level comment when its line is not in
   the diff, and a line of the summary when its file is not in the diff either;
 - only the summary carries the footer the once-per-head guard counts;
@@ -42,6 +43,10 @@ def finding(fid="F1", file="src/a.py", line=12, severity="minor", text="`x` is u
 
 def message(findings, summary="## Review\n\nOne thing to fix."):
     return summary + "\n\n```airia-findings\n" + json.dumps({"findings": findings}, indent=1) + "\n```"
+
+
+def block(body, summary="## Review\n\nNothing blocking."):
+    return f"{summary}\n\n```airia-findings\n{body}\n```"
 
 
 def execution(result: str, **extra) -> list:
@@ -321,12 +326,13 @@ class TheStep(unittest.TestCase):
         self.assertNotIn("No review posted", p.stdout, "it was posted: the title must not say otherwise")
 
     def test_a_malformed_findings_block_posts_the_raw_block_then_fails(self):
-        bad = "Review text.\n\n```airia-findings\n{not json, \"text\": \"the lost finding\"\n```"
+        bad = ("Review text.\n\n```airia-findings\n{not json, \"severity\": \"major\", "
+               "\"text\": \"the lost finding\"\n```")
         p, summaries, comments = self.post(execution(bad))
         self.assertEqual((p.returncode, comments), (1, []))
         (summary,) = summaries
         self.assertIn("Review text.", summary)
-        self.assertIn('{not json, "text": "the lost finding"', summary, "the raw block reaches the PR")
+        self.assertIn('"text": "the lost finding"', summary, "the raw block reaches the PR")
         self.assertIn("is not JSON of the form", p.stdout)
 
     def test_a_clean_block_in_the_middle_passes_with_its_trailing_text_and_a_notice(self):
@@ -355,11 +361,64 @@ class TheStep(unittest.TestCase):
         self.assertNotIn("::notice", p.stdout)
 
     def test_a_malformed_block_in_the_middle_still_fails(self):
-        bad = "Review.\n\n```airia-findings\n{not json\n```\n\nTrailing text."
+        bad = "Review.\n\n```airia-findings\n{'severity': 'blocker'\n```\n\nTrailing text."
         p, summaries, comments = self.post(execution(bad))
         self.assertEqual((p.returncode, comments), (1, []))
         self.assertIn("Trailing text.", summaries[0])
         self.assertIn("is not JSON of the form", p.stdout)
+
+    # airia-ci#219: a schema slip by the model must not turn a passing review into a failed required check.
+
+    def test_the_219_block_with_python_in_a_value_is_repaired_and_the_finding_posted(self):
+        # AIRIA-digital-factory#11, run 50395423292.
+        bad = block('{"findings": [\n  {"id": "F1", "file": ". airia/memory/MIL-2.md".replace(" ", ""), "line": 37, '
+                    '"severity": "minor", "text": "Hardcoded path.", "carried": false}\n]}')
+        p, summaries, comments = self.post(execution(bad))
+        self.assertEqual(p.returncode, 0, p.stdout)
+        (args, _), = comments
+        self.assertIn("path=.airia/memory/MIL-2.md", args)
+        (summary,) = summaries
+        self.assertIn("### Assumed in the findings block", summary)
+        self.assertIn("was not valid JSON and was repaired", summary)
+        self.assertNotIn("could not be posted", summary)
+
+    def test_a_repaired_block_with_a_major_finding_still_fails(self):
+        bad = block('{"findings": [{"id": "F1", "file": "src/a.py", "severity": "major", "text": "Broken.", '
+                    '"carried": false},]}')
+        p, summaries, comments = self.post(execution(bad))
+        self.assertEqual((p.returncode, len(summaries), len(comments)), (1, 1, 1), p.stdout)
+        self.assertIn("::error title=Review lists a blocking finding::", p.stdout)
+
+    def test_an_unreadable_block_with_no_blocking_severity_passes_with_a_warning(self):
+        bad = block('{"findings": [{"id": "F1", "severity": "minor", "text": "a "quoted" word, no blocker"}]}',
+                    summary="Nothing here blocks the merge; no major issue.")
+        p, summaries, comments = self.post(execution(bad))
+        self.assertEqual((p.returncode, comments), (0, []), p.stdout)
+        self.assertIn("::warning title=Findings block unreadable::", p.stdout)
+        self.assertNotIn("::error", p.stdout)
+        (summary,) = summaries
+        self.assertIn('a "quoted" word, no blocker', summary, "the raw block still reaches the PR")
+        self.assertIn("the check passes", summary)
+        self.assertNotIn("the check fails", summary)
+        (_, files), = self.reviews
+        (body,) = files.values()
+        self.assertIn("findings block could not be read", body)
+        self.assertNotIn("no findings", body)
+
+    def test_an_unreadable_block_naming_a_blocking_severity_fails_in_any_quoting(self):
+        for named in ('"severity": "major"', "'severity': 'blocker'", 'severity="Critical"',
+                      '\\"severity\\": \\"major\\"', '"severity":\n "blocker".upper()'):
+            with self.subTest(named=named):
+                p, summaries, _ = self.post(execution(block("{oops " + named)))
+                self.assertEqual((p.returncode, len(summaries)), (1, 1), p.stdout)
+                self.assertIn("::error title=Review posted with a malformed findings block::", p.stdout)
+                self.assertIn("the check fails", summaries[0])
+
+    def test_a_block_of_the_wrong_shape_still_fails(self):
+        for wrong in ("[]", '{"findings": {}}', '{"other": 1}'):
+            with self.subTest(block=wrong):
+                p, _, _ = self.post(execution(block(wrong)))
+                self.assertEqual(p.returncode, 1, p.stdout)
 
     def test_a_carried_that_is_not_a_boolean_still_posts_the_finding_and_names_the_coercion(self):
         # CryptoStudio #472 (run 40706776861): `carried must be true or false` dropped the finding and posted nothing.
@@ -727,6 +786,18 @@ class ParseFindings(unittest.TestCase):
         self.bad([finding(line=True)], "line must be a positive integer")
         self.bad([finding(severity="huge")], "severity must be one of")
         self.bad([finding(text="  ")], "has no text")
+
+    def test_repair_drops_trailing_commas_and_applies_string_methods_outside_strings_only(self):
+        text = 'Use `"a".replace("a", "b")`, then [1,] and {2,}.'
+        raw = ('{"findings": [{"id": "F1", "file": " x-y.py ".strip().replace("-", "_"), "severity": "nit",\n'
+               ' "text": ' + json.dumps(text) + ', "carried": false,},],}')
+        _, found, notes, problems = pr_mod.parse_findings(block(raw))
+        self.assertEqual(([(f["file"], f["text"]) for f in found], len(notes), problems), ([("x_y.py", text)], 1, []))
+
+    def test_an_expression_the_repair_does_not_know_is_not_guessed_at(self):
+        for value in ('"a".upper()', '"a" + "b"', '"a".replace(x, "")', '"\\q".strip()'):
+            with self.subTest(value=value):
+                self.assertIsNone(pr_mod.repair('{"findings": [], "x": ' + value + "}"))
 
     def test_carried_is_coerced_never_refused(self):
         missing = {k: v for k, v in finding().items() if k != "carried"}

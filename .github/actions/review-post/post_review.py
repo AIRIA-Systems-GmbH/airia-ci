@@ -9,9 +9,15 @@ block with the findings as JSON, expected last; the last such block is parsed
 here wherever it sits (text after it joins the summary, with a notice), never
 trusted to a model's formatting (airia-ci#109). A finding's text always reaches the PR (airia-ci#98): a
 `carried` that is not a boolean is coerced and the summary names the coercion;
-a finding failing any other field, an unparseable block or a missing block is
-quoted in the summary, which is posted, and then the job fails with the schema
-error named ("green means posted"). An empty list is valid.
+a finding failing any other field or a missing block is quoted in the summary,
+which is posted, and then the job fails with the schema error named ("green means
+posted"). An empty list is valid.
+
+A block that is not JSON is repaired once, without a model (airia-ci#219):
+trailing commas, raw newlines in strings, and `.replace("a", "b")` / `.strip()`
+written after a string; the summary names the repair. A block still unreadable is
+quoted in the summary, and the job fails only when its text names a blocker,
+major or critical severity; otherwise it passes with a warning.
 
 - Each finding is posted as an inline review comment on its line, or as a
   file-level comment when the line is not in the diff. Every one carries a
@@ -59,6 +65,15 @@ SEVERITIES = ("blocker", "major", "minor", "nit")
 BLOCKING = ("blocker", "major")
 ID = re.compile(r"[A-Za-z0-9._-]{1,40}")
 BLOCK = re.compile(r"^```airia-findings[ \t]*\n(.*?)\n```[ \t]*$", re.DOTALL | re.MULTILINE)
+# The repair of a block that is not JSON: a whole string literal (with any method calls written after it) is
+# read as one token, so nothing inside a string is ever touched; a comma that closes a list or object goes.
+STRING = r'"(?:\\.|[^"\\])*"'
+CALL = re.compile(rf"\.(replace|strip)\(\s*(?:({STRING})\s*,\s*({STRING}))?\s*\)")
+TOKEN = re.compile(rf"(?P<string>{STRING})(?P<calls>(?:\s*\.(?:replace\(\s*{STRING}\s*,\s*{STRING}\s*\)|strip\(\s*\)))*)"
+                   r"|(?P<comma>,(?=\s*[\]}]))")
+# A blocking severity in a block nothing can parse, however it is quoted: read as text, so it errs towards failing.
+NAMES_BLOCKING = re.compile(r"""severity[\\"']*\s*[:=]\s*[\\"']*(?:""" + "|".join((*BLOCKING, "critical")) + ")",
+                            re.IGNORECASE)
 MARKER = re.compile(r"<!-- airia-finding run=\d+ id=(\S+) file=(\S+) -->")
 # GitHub's 422 for a comment whose line or path is not in the PR's diff. Its docs give no wording, so these
 # are the stable fragments of the messages it returns ("...line could not be resolved", "...must be part of
@@ -122,6 +137,31 @@ def no_review_error(msgs: list, pr: str) -> ReviewError:
                            f"if it is the limit, {RETRY}", title="Likely Claude usage limit or auth failure")
     return ReviewError(f"claude-review produced no review text for PR #{pr}. Treat this PR as UNREVIEWED; "
                        "comment `@claude please review` to retry.")
+
+
+class Unreadable(str):
+    """The problem of a block that stayed unreadable and names no blocking severity: warned about, not failed."""
+
+
+def repair(block: str) -> str | None:
+    """The block as JSON after the one deterministic repair, or None when that does not make it JSON."""
+    def fix(token: re.Match) -> str:
+        if token["comma"]:
+            return ""
+        if not token["calls"]:
+            return token["string"]
+        value = json.loads(token["string"], strict=False)
+        for call in CALL.finditer(token["calls"]):
+            name, old, new = call.groups()
+            value = value.strip() if name == "strip" else value.replace(json.loads(old), json.loads(new))
+        return json.dumps(value)
+
+    try:
+        fixed = TOKEN.sub(fix, block)
+        json.loads(fixed, strict=False)
+    except ValueError:
+        return None
+    return fixed
 
 
 def defuse(text: str) -> str:
@@ -194,15 +234,27 @@ def parse_findings(text: str) -> tuple[str, list[dict], list[str], list[tuple[st
         print("::notice title=Findings block not last::the `airia-findings` block was not the last thing in the "
               "final message; it was read where it sits and the text after it is part of the summary.")
     summary = defuse(text[:last.start()] + text[last.end():]).strip()
+    block, repaired = last.group(1), []
     try:
-        findings = json.loads(last.group(1))["findings"]
+        try:
+            data = json.loads(block)
+        except ValueError:
+            fixed = repair(block)
+            if fixed is None:
+                raise
+            data = json.loads(fixed, strict=False)
+            repaired = ["the `airia-findings` block was not valid JSON and was repaired (trailing commas, raw "
+                        "newlines, `.replace()` / `.strip()` after a string)"]
+        findings = data["findings"]
         if not isinstance(findings, list):
             raise TypeError("`findings` is not a list")
     except (ValueError, KeyError, TypeError) as exc:
-        return summary, [], [], [(f"the `airia-findings` block is not JSON of the form {{\"findings\": [...]}} ({exc})",
-                                  "The block as the review wrote it:\n\n" + fenced(last.group(1)))]
+        why = f"the `airia-findings` block is not JSON of the form {{\"findings\": [...]}} ({exc})"
+        if isinstance(exc, json.JSONDecodeError) and not NAMES_BLOCKING.search(block):
+            why = Unreadable(why)
+        return summary, [], repaired, [(why, "The block as the review wrote it:\n\n" + fenced(block))]
     good: list[dict] = []
-    notes: list[str] = []
+    notes: list[str] = repaired
     problems: list[tuple[str, str]] = []
     seen: set[str] = set()
     for i, f in enumerate(findings, 1):
@@ -320,7 +372,9 @@ def post_review_object(repo: str, pr: str, head: str, run_url: str, findings: li
     ids = ", ".join(f["id"] for f in findings)
     verdict = (f"{len(findings)} finding{'s' if len(findings) != 1 else ''} ({ids}), each its own comment"
                if findings else "no findings")
-    if problems:
+    if tolerated(problems):
+        verdict = "the findings block could not be read, see the summary"
+    elif problems:
         verdict += "; the findings block broke its schema, see the summary"
     body = (f"Automatic review of `{head[:7]}`: {verdict}. The full review is the summary comment "
             f"of [this run]({run_url}).")
@@ -354,6 +408,10 @@ def findings_section(findings: list[dict], urls: dict[str, str | None], carried:
     return "### Findings\n\nEach finding is its own comment: reply in its thread.\n\n" + "\n".join(rows)
 
 
+def tolerated(problems: list[tuple[str, str]]) -> bool:
+    return bool(problems) and all(isinstance(why, Unreadable) for why, _ in problems)
+
+
 def problems_section(notes: list[str], problems: list[tuple[str, str]]) -> str:
     """The summary's account of what was assumed and what could not be posted as a comment, text included."""
     parts = []
@@ -361,8 +419,10 @@ def problems_section(notes: list[str], problems: list[tuple[str, str]]) -> str:
         parts.append("### Assumed in the findings block\n\n" + "\n".join(f"- {n}" for n in notes))
     if problems:
         rows = "\n".join(f"- {why}" + (f"\n{shown}" if shown else "") for why, shown in problems)
+        outcome = ("The findings block could not be read and names no blocker or major severity; the check passes"
+                   if tolerated(problems) else "The findings block broke its schema; the check fails")
         parts.append("### Findings that could not be posted as comments\n\n"
-                     "The findings block broke its schema; the check fails, and what could be read is here.\n\n" + rows)
+                     f"{outcome}, and what could be read is here.\n\n" + rows)
     return "".join("\n\n" + p for p in parts)
 
 
@@ -402,7 +462,11 @@ def main() -> int:
                 raise ReviewError(f"gh pr comment failed: {p.stderr.strip()}")
         finally:
             os.unlink(fh.name)
-        if problems:
+        if tolerated(problems):
+            print("::warning title=Findings block unreadable::the review was posted and the check passes, because the "
+                  "block names no blocker or major severity; none of its findings has a comment of its own, so read "
+                  "them in the summary: " + "; ".join(why for why, _ in problems))
+        elif problems:
             raise ReviewError("the review was posted, but its findings block broke the schema: "
                               + "; ".join(why for why, _ in problems), title="Review posted with a malformed findings block")
         blocking = [f"{f['id']} ({f['severity']})" for f in findings if f["severity"] in BLOCKING]
