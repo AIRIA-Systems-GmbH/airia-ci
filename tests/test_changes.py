@@ -228,9 +228,10 @@ class Changes(unittest.TestCase):
         self.assertEqual(step["env"]["RECORDS_PATHS"], "${{ inputs.records-paths }}")
         self.assertEqual(step["env"]["MODIFIED_SKIP_PATHS"], "${{ inputs.modified-skip-paths }}")
         outputs = yaml.safe_load(ACTION.read_text())["outputs"]
-        # A marker that could not be uploaded turns a fast path into a full run (airia-ci#204).
-        self.assertEqual(outputs["scope"]["value"], "${{ steps.marker.outcome == 'failure' && 'all' || steps.classify.outputs.scope }}")
-        self.assertEqual(outputs["code"]["value"], "${{ steps.marker.outcome == 'failure' && 'true' || steps.classify.outputs.code }}")
+        # A fast path is published only with an uploaded marker; otherwise everything runs (airia-ci#204).
+        missing = "steps.marker.outputs.artifact-id == ''"
+        self.assertEqual(outputs["scope"]["value"], f"${{{{ {missing} && 'all' || steps.classify.outputs.scope }}}}")
+        self.assertEqual(outputs["code"]["value"], f"${{{{ {missing} && 'true' || steps.classify.outputs.code }}}}")
         self.assertEqual(step["env"]["GH_TOKEN"], "${{ inputs.github-token }}")
         self.assertEqual(yaml.safe_load(ACTION.read_text())["inputs"]["github-token"]["default"], "${{ github.token }}")
         r = Runner(self, [[FILES, {"json": listing("docs/a.md")}]])

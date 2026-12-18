@@ -362,9 +362,9 @@ jobs:
     permissions:
       contents: read
     outputs:
-      # A fast path whose marker could not be uploaded runs everything instead (airia-ci#204).
-      code: ${{ steps.marker.outcome == 'failure' && 'true' || steps.diff.outputs.code }}
-      scope: ${{ steps.marker.outcome == 'failure' && 'all' || steps.diff.outputs.scope }}
+      # No uploaded marker, no fast path (airia-ci#204): without an artifact id everything runs.
+      code: ${{ steps.marker.outputs.artifact-id == '' && 'true' || steps.diff.outputs.code }}
+      scope: ${{ steps.marker.outputs.artifact-id == '' && 'all' || steps.diff.outputs.scope }}
       # How many shard jobs each Python has (1: the single, unsharded job) and their indexes, for the matrix.
       shards: ${{ steps.shards.outputs.shards }}
       shard-matrix: ${{ steps.shards.outputs.matrix }}

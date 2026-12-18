@@ -22,7 +22,8 @@ description: >-
 #
 # A FAST-PATH RUN IS MARKED (airia-ci#204). When `scope` is not `all` the job
 # uploads the artifact `airia-ci-fast-path-*`, which tells `tree-tested` that
-# this run did not test the tree. A failed upload makes the answer `all`.
+# this run did not test the tree. No uploaded artifact, no fast path: the answer
+# is `all` unless the upload returned an artifact id.
 #
 # HOW A LANE USES IT. The caller's job `changes` runs this action; its heavy
 # jobs (test, lint, type-check) say `needs: changes` and
@@ -79,10 +80,10 @@ inputs:
 outputs:
   scope:
     description: "`none` (every path skippable: skip the heavy jobs), `records` (only skippable and records paths: run the records tests only) or `all`. Anything unclear is `all`."
-    value: ${{ steps.marker.outcome == 'failure' && 'all' || steps.classify.outputs.scope }}
+    value: ${{ steps.marker.outputs.artifact-id == '' && 'all' || steps.classify.outputs.scope }}
   code:
     description: "`false` only for a pull request whose every changed path is a `.md` file, an experiment event log or matches skip-paths; otherwise `true`."
-    value: ${{ steps.marker.outcome == 'failure' && 'true' || steps.classify.outputs.code }}
+    value: ${{ steps.marker.outputs.artifact-id == '' && 'true' || steps.classify.outputs.code }}
 
 runs:
   using: composite

@@ -217,7 +217,7 @@ class Shape(unittest.TestCase):
         self.assertEqual(upload["with"]["name"], f"${{{{ steps.{name['id']}.outputs.artifact }}}}")
         self.assertEqual(checkout["with"], {"fetch-depth": 2, "persist-credentials": False})
         self.assertNotIn("ref", checkout["with"])  # the default on a pull request: refs/pull/N/merge
-        failed = f"steps.{upload['id']}.outcome == 'failure'"
+        failed = f"steps.{upload['id']}.outputs.artifact-id == ''"
         self.assertEqual(JOBS["changes"]["outputs"], {"code": f"${{{{ {failed} && 'true' || steps.{diff['id']}.outputs.code }}}}",
                                                       "scope": f"${{{{ {failed} && 'all' || steps.{diff['id']}.outputs.scope }}}}",
                                                       "shards": f"${{{{ steps.{count['id']}.outputs.shards }}}}",

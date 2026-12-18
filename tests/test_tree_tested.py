@@ -113,7 +113,7 @@ class TreeTested(unittest.TestCase):
         self.assertEqual(out["tested"], "true")
 
     def test_a_run_from_before_the_marker_is_not_tested(self):
-        out, _, calls = self.check(self.rules([pr()], runs=[run(created="2026-12-18T23:59:59Z")]))
+        out, _, calls = self.check(self.rules([pr()], runs=[run(created="2026-12-19T23:59:59Z")]))
         self.assertEqual(out["tested"], "false")
         self.assertIn("before fast-path runs were marked", out["reason"])
         self.assertFalse([c for c in calls if "artifacts" in c["args"][-1]])
