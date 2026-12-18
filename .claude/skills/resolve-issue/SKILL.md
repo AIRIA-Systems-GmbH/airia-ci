@@ -6,6 +6,11 @@ user-invocable: true
 version: 1.0.0 (Second-Memory-System harness/skills/resolve-issue, 2026-10-13)
 ---
 
+<!--
+SPDX-FileCopyrightText: 2026 AIRIA Systems GmbH
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # /resolve-issue — reproduce, fix, prove
 
 One Issue, seen through. The fix is not done when a test is green: it is done when the test is
