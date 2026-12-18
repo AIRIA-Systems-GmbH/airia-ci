@@ -19,7 +19,7 @@ TREE, OTHER = "c" * 40, "d" * 40
 RUN_URL = "https://github.com/o/r/actions/runs/77"
 
 
-def pr(number=5, head=HEAD, merge=MAIN, merged="2026-12-01T10:00:00Z"):
+def pr(number=5, head=HEAD, merge=MAIN, merged="2026-12-20T10:00:00Z"):
     return {"number": number, "merged_at": merged, "merge_commit_sha": merge, "head": {"sha": head}}
 
 
@@ -27,8 +27,13 @@ def commit(tree):
     return {"tree": {"sha": tree}}
 
 
-def run(conclusion="success", head=HEAD, event="pull_request", n=1):
-    return {"head_sha": head, "event": event, "conclusion": conclusion, "run_number": n, "html_url": RUN_URL}
+def run(conclusion="success", head=HEAD, event="pull_request", n=1, created="2026-12-20T09:00:00Z"):
+    return {"id": 77, "head_sha": head, "event": event, "conclusion": conclusion, "run_number": n,
+            "html_url": RUN_URL, "created_at": created}
+
+
+def artifacts(*names, total=None):
+    return {"total_count": len(names) if total is None else total, "artifacts": [{"name": n} for n in names]}
 
 
 class TreeTested(unittest.TestCase):
@@ -38,8 +43,9 @@ class TreeTested(unittest.TestCase):
         self.assertEqual(p.returncode, 0, "the step reports `false`, it never fails the job: " + p.stderr)
         return r.outputs(), r.summary.read_text(), r.calls()
 
-    def rules(self, prs, main_tree=TREE, head_tree=TREE, runs=None):
+    def rules(self, prs, main_tree=TREE, head_tree=TREE, runs=None, made=None):
         return [
+            ("actions/runs/77/artifacts", {"json": artifacts() if made is None else made}),
             (f"commits/{MAIN}/pulls", {"json": prs}),
             (f"git/commits/{MAIN}", {"json": commit(main_tree)}),
             (f"git/commits/{HEAD}", {"json": commit(head_tree)}),
@@ -95,6 +101,37 @@ class TreeTested(unittest.TestCase):
     def test_an_unexpected_answer_is_never_tested(self):
         out, _, _ = self.check(self.rules([{"merged_at": "x", "merge_commit_sha": MAIN}]))
         self.assertEqual(out["tested"], "false")
+
+    def test_a_fast_path_pull_request_run_is_not_tested(self):
+        # airia-ci#204: a docs- or records-only run skipped tests, so the push to main must run everything.
+        out, _, _ = self.check(self.rules([pr()], made=artifacts("coverage-default-1", "airia-ci-fast-path-12345")))
+        self.assertEqual(out["tested"], "false")
+        self.assertIn("took a fast path", out["reason"])
+
+    def test_a_full_pull_request_run_with_other_artifacts_is_tested(self):
+        out, _, _ = self.check(self.rules([pr()], made=artifacts("coverage-default-1")))
+        self.assertEqual(out["tested"], "true")
+
+    def test_a_run_from_before_the_marker_is_not_tested(self):
+        out, _, calls = self.check(self.rules([pr()], runs=[run(created="2026-12-18T23:59:59Z")]))
+        self.assertEqual(out["tested"], "false")
+        self.assertIn("before fast-path runs were marked", out["reason"])
+        self.assertFalse([c for c in calls if "artifacts" in c["args"][-1]])
+
+    def test_a_merge_long_after_the_run_is_not_tested_because_the_marker_may_have_expired(self):
+        late = [pr(merged="2027-01-20T09:00:00Z")]
+        out, _, _ = self.check(self.rules(late))
+        self.assertEqual(out["tested"], "false")
+        self.assertIn("may have expired", out["reason"])
+
+    def test_a_cut_or_unreadable_artifact_list_is_not_tested(self):
+        for made in (artifacts("a", total=101), {"message": "Not Found"}):
+            with self.subTest(made=made):
+                out, _, _ = self.check(self.rules([pr()], made=made))
+                self.assertEqual(out["tested"], "false")
+        rules = self.rules([pr()])
+        rules.insert(0, ("actions/runs/77/artifacts", {"stderr": "HTTP 502", "exit": 1}))
+        self.assertEqual(self.check(rules)[0]["tested"], "false")
 
     def test_every_other_event_is_not_tested_and_asks_nothing(self):
         for event in ("pull_request", "schedule", "workflow_dispatch", "merge_group"):

@@ -7,15 +7,20 @@
 #
 # Env: EVENT (github.event_name), REPO (owner/name), PR_NUMBER, SKIP_PATHS (git pathspecs, one per
 # line or space-separated), MODIFIED_SKIP_PATHS and RECORDS_PATHS (same form, both optional), GH_TOKEN.
+# Two kinds of file are docs whatever the lists say, so a pull request of them alone is scope `none` even with
+# every list empty (airia-ci#124): a `.md` file (any case) wherever it lives, and an experiment event log, a
+# `.jsonl` file directly under an `events/` folder of an `.experiment/` folder. They beat RECORDS_PATHS and
+# apply whatever the file's status is.
+#
 # Writes `code=true|false` and `scope=none|records|all` to $GITHUB_OUTPUT and a one-line summary to
 # $GITHUB_STEP_SUMMARY.
 #
-# scope `none` (code `false`): EVERY changed path (both sides of a rename) matches SKIP_PATHS, or matches
+# scope `none` (code `false`): EVERY changed path (both sides of a rename) is such a file, matches SKIP_PATHS, or matches
 # MODIFIED_SKIP_PATHS and is a file whose status is `modified` (an added, removed or renamed file there is
 # code). scope `records` (code `true`): every path is of that kind or matches RECORDS_PATHS, the record
 # paths the lane's tests DO read, and at least one is a records path: the lane runs only its records tests.
 # scope `all` (code `true`): anything else. Anything unclear is `all`: not a pull_request event, an empty
-# list, 3000 files (the API's cap), a failed or truncated read, all three lists empty, a pathspec git
+# list, 3000 files (the API's cap), a failed or truncated read, a pathspec git
 # refuses, a path that cannot be told apart.
 #
 # The matching is git's own pathspec matching (the dialect reusable-python-gate's `docs-paths` uses):
@@ -38,7 +43,6 @@ fail_open() { verdict true all "$1; every gate runs"; }
 read -ra patterns <<< "$(tr '\n' ' ' <<< "${SKIP_PATHS:-}")"
 read -ra modpatterns <<< "$(tr '\n' ' ' <<< "${MODIFIED_SKIP_PATHS:-}")"
 read -ra recpatterns <<< "$(tr '\n' ' ' <<< "${RECORDS_PATHS:-}")"
-[ "$(( ${#patterns[@]} + ${#modpatterns[@]} + ${#recpatterns[@]} ))" -gt 0 ] || fail_open "skip-paths is empty"
 [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]] || fail_open "no pull request number"
 
 # One JSON line per changed file: [filename, previous_filename|null, status].
@@ -74,16 +78,17 @@ matching() { # matching <pathspec>...: the changed paths those pathspecs match, 
 skipped="$(matching ${patterns[@]+"${patterns[@]}"})" || fail_open "git refused a skip-paths pattern"
 modskip="$(matching ${modpatterns[@]+"${modpatterns[@]}"})" || fail_open "git refused a modified-skip-paths pattern"
 records="$(matching ${recpatterns[@]+"${recpatterns[@]}"})" || fail_open "git refused a records-paths pattern"
+auto="$(matching ':(glob,icase)**/*.md' ':(glob)**/.experiment/events/*.jsonl')" || fail_open "git cannot match the docs files"
 modskip="$(comm -12 <(printf '%s\n' "$modskip" | sed '/^$/d' | sort -u) <(printf '%s\n' "$modified" | sed '/^$/d' | sort -u))"
-none="$(printf '%s\n%s\n' "$skipped" "$modskip" | sed '/^$/d' | sort -u)"
+none="$(printf '%s\n%s\n%s\n' "$auto" "$skipped" "$modskip" | sed '/^$/d' | sort -u)"
 covered="$(printf '%s\n%s\n' "$none" "$records" | sed '/^$/d' | sort -u)"
 n_none="$(printf '%s\n' "$none" | grep -c . || true)"
 n_covered="$(printf '%s\n' "$covered" | grep -c . || true)"
 
 if [ "$n_none" -eq "$total" ]; then
-  verdict false none "all $total changed paths match skip-paths: the heavy jobs are skipped"
+  verdict false none "all $total changed paths are docs (.md, experiment event logs) or match skip-paths: the heavy jobs are skipped"
 fi
 if [ "$n_covered" -eq "$total" ]; then
   verdict true records "all $total changed paths are skippable or records ($n_none skippable): only the records tests run"
 fi
-verdict true all "$n_covered of $total changed paths match skip-paths, modified-skip-paths or records-paths; every gate runs"
+verdict true all "$n_covered of $total changed paths are docs or match skip-paths, modified-skip-paths or records-paths; every gate runs"

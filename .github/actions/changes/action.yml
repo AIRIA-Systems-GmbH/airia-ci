@@ -3,17 +3,26 @@
 
 name: Did the change touch code
 description: >-
-  Output `code`: `false` only when a pull request changes nothing but paths
-  the lane has audited as safe to skip (`skip-paths`); otherwise `true`. Reads
-  the changed files from the GitHub API, so the job needs no checkout.
+  Output `code`: `false` only when a pull request changes nothing but documents
+  (`.md` files, experiment event logs) and paths the lane has audited as safe
+  to skip (`skip-paths`); otherwise `true`. Reads the changed files from the
+  GitHub API, so the job needs no checkout.
 
 # WHY. About half of merged PRs are .md-only and rerun every job for nothing
 # (airia-ci#170). One call contract for every lane, instead of one classifier
 # per repository.
 #
+# ALWAYS DOCS (airia-ci#124), with or without `skip-paths`: every `.md` file
+# (any case), wherever it lives, and every `.experiment/events/*.jsonl`. They
+# beat `records-paths`.
+#
 # FAIL OPEN. Anything unclear is `code=true`: a push or merge_group event, an
-# empty file list, 3000 files (the API's cap), a failed or cut read, an empty
-# `skip-paths`, a path that matches none of it.
+# empty file list, 3000 files (the API's cap), a failed or cut read, a path
+# that is neither one of those files nor matches a list.
+#
+# A FAST-PATH RUN IS MARKED (airia-ci#204). When `scope` is not `all` the job
+# uploads the artifact `airia-ci-fast-path-*`, which tells `tree-tested` that
+# this run did not test the tree. A failed upload makes the answer `all`.
 #
 # HOW A LANE USES IT. The caller's job `changes` runs this action; its heavy
 # jobs (test, lint, type-check) say `needs: changes` and
@@ -45,7 +54,7 @@ inputs:
       Git pathspecs, one per line or separated by spaces: the paths this
       repository has audited as safe to skip, records included. Read as git
       reads a pathspec (`*` crosses `/`; `:(glob)` makes it stop at one).
-      Empty means every change is code.
+      Empty means only the files that are always docs (`.md`, experiment event logs) are.
     required: false
     default: ""
   modified-skip-paths:
@@ -57,7 +66,7 @@ inputs:
     default: ""
   records-paths:
     description: >-
-      Pathspecs (same form) of record or doc paths the lane's tests DO read. A pull
+      Pathspecs (same form) of record or doc paths the lane's tests DO read, `.md` files and experiment event logs apart (always docs). A pull
       request whose every path is skippable or a records path gets `scope=records`:
       the lane runs only its records tests (airia-ci#175). Empty means never.
     required: false
@@ -70,10 +79,10 @@ inputs:
 outputs:
   scope:
     description: "`none` (every path skippable: skip the heavy jobs), `records` (only skippable and records paths: run the records tests only) or `all`. Anything unclear is `all`."
-    value: ${{ steps.classify.outputs.scope }}
+    value: ${{ steps.marker.outcome == 'failure' && 'all' || steps.classify.outputs.scope }}
   code:
-    description: "`false` only for a pull request whose every changed path matches skip-paths; otherwise `true`."
-    value: ${{ steps.classify.outputs.code }}
+    description: "`false` only for a pull request whose every changed path is a `.md` file, an experiment event log or matches skip-paths; otherwise `true`."
+    value: ${{ steps.marker.outcome == 'failure' && 'true' || steps.classify.outputs.code }}
 
 runs:
   using: composite
@@ -90,3 +99,22 @@ runs:
         RECORDS_PATHS: ${{ inputs.records-paths }}
         GH_TOKEN: ${{ inputs.github-token }}
       run: bash "$GITHUB_ACTION_PATH/changes.sh"
+    - name: Name the fast-path marker
+      id: name
+      if: steps.classify.outputs.scope != 'all'
+      shell: bash
+      env:
+        SCOPE: ${{ steps.classify.outputs.scope }}
+      run: |
+        # Unique per job, so two jobs of one run never collide on the artifact name.
+        echo "$SCOPE" > "$RUNNER_TEMP/airia-ci-fast-path.txt"
+        echo "artifact=airia-ci-fast-path-$RANDOM$RANDOM$RANDOM" >> "$GITHUB_OUTPUT"
+    - name: Mark the run as a fast-path run
+      id: marker
+      if: steps.classify.outputs.scope != 'all'
+      continue-on-error: true
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.name.outputs.artifact }}
+        path: ${{ runner.temp }}/airia-ci-fast-path.txt
+        retention-days: 90

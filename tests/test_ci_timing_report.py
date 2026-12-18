@@ -98,6 +98,8 @@ class FakeApi:
         if parts[3:5] == ["actions", "workflows"]:
             runs = self.pr_runs.get((parts[5], q["head_sha"]), [])
             return {"total_count": len(runs), "workflow_runs": runs}
+        if parts[-1] == "artifacts":
+            return {"total_count": 0, "artifacts": []}
         if parts[-1] == "jobs":
             run_id = parts[5]
             self_jobs = self.jobs[run_id]
@@ -487,13 +489,14 @@ class MainRetests(Base):
     """What the report says about push-to-main runs: the waste is a rerun of a tree a PR run already passed."""
 
     def api(self):
-        pr = lambda n, head, merge: {"number": n, "merged_at": "2026-12-09T09:00:00Z", "merge_commit_sha": merge, "head": {"sha": head}}  # noqa: E731
+        pr = lambda n, head, merge: {"number": n, "merged_at": "2026-12-20T09:00:00Z", "merge_commit_sha": merge, "head": {"sha": head}}  # noqa: E731
         api = FakeApi(
             pushes={REPO: [push_run(20, "m1"), push_run(21, "m2"), push_run(22, "m3")]},
             pulls={"commit:m1": [pr(7, "aaaaaaaaaaaa", "m1")], "commit:m2": [pr(8, "bbbbbbbbbbbb", "m2")]},
             git={"m1": "T", "aaaaaaaaaaaa": "T", "m2": "T2", "bbbbbbbbbbbb": "T3"},
             pr_runs={("ci.yml", "aaaaaaaaaaaa"): [{"head_sha": "aaaaaaaaaaaa", "event": "pull_request",
-                                                    "conclusion": "success", "run_number": 3, "html_url": "u"}]},
+                                                    "conclusion": "success", "run_number": 3, "html_url": "u",
+                                                    "id": 3, "created_at": "2026-12-20T08:00:00Z"}]},
         )
         for rid in ("20", "21", "22"):  # one 10-minute job each
             api.jobs[rid] = [job("2026-12-09T10:00:00Z", "2026-12-09T10:00:00Z", "2026-12-09T10:10:00Z")]

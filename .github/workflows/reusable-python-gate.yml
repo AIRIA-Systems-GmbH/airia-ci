@@ -67,23 +67,25 @@ name: AIRIA Python gate (shared)
 # group the tests need); anything but the allowed extra, group and install options fails the job. `rust-sdist-build`
 # (default false) sets, before the sync, a CARGO_TARGET_DIR on the runner's cache volume and a release profile without LTO.
 #
-# THE DOCS-ONLY FAST PATH, opt-in. `changes` decides whether a PR touched
-# code. With `docs-paths` empty (the default) the answer is always yes and
-# every gate runs, as before. With it set (git glob pathspecs, one per line or
-# space-separated, e.g. `docs/**` and `**/*.md`), a pull request whose every
-# changed path matches one is docs-only: `lint` and `test` are skipped, and
+# THE DOCS-ONLY FAST PATH. `changes` decides whether a PR touched code. Two
+# kinds of file are always docs, with no input set and wherever they live,
+# `.airia/`, `.github/` and `tests/` included (airia-ci#124): every `.md` file
+# (any case) and every `.experiment/events/*.jsonl`. `docs-paths` (git glob
+# pathspecs, one per line or space-separated, e.g. `docs/**`) adds other files;
+# empty (the default) adds none. A pull request whose every changed path is one
+# of those is docs-only: `lint` and `test` are skipped, and
 # `gate` accepts exactly those two skips because `changes` said `code` is
 # `false`. `security` still runs (REUSE, gitleaks: a doc needs its licence
 # and must not leak a secret), and so does every extra job. A rename counts
 # both its old and its new path, an empty diff counts as code, and any event
-# but a pull request (a push to the default branch) runs everything. Some paths
-# are never docs, whatever the patterns say: `.airia/` (suites read it),
+# but a pull request (a push to the default branch) runs everything. Of all
+# OTHER files, some are never docs, whatever the patterns say: `.airia/` (suites read it),
 # `.github/`, any `tests/` or `test/` directory, Python sources, and the files
 # that configure the tools or the build (any `*.toml`, `uv.lock`,
 # `.python-version`, `setup.cfg`, `*.ini`, `.importlinter`, `.coveragerc`,
 # `requirements*.txt`, `Dockerfile*`).
-# RECORDS FAST PATH (airia-ci#175), opt-in on `records-paths` AND `records-tests`. A pull request whose every changed
-# path is in `docs-paths` or `records-paths` (at least one in the latter) has `scope` records: `test` runs only
+# RECORDS FAST PATH (airia-ci#175), opt-in on `records-paths` AND `records-tests`; they govern only files that are not
+# always docs. A pull request whose every changed path is docs or in `records-paths` (at least one in the latter) has `scope` records: `test` runs only
 # `records-tests` at no coverage floor, `lint` and `coverage` are skipped and `gate` accepts exactly those skips. `.airia/`
 # stays never-docs except what `records-paths` names; workflows, tests, code and configuration are never records. A
 # debt ratchet or an empty `records-tests` turns it off.
@@ -282,16 +284,19 @@ on:
         default: ""
       docs-paths:
         description: >-
-          Git glob pathspecs (one per line or space-separated) of documentation.
-          A pull request that changes only these skips lint and test, and `gate`
-          passes on the rest. Empty (the default): every gate always runs.
+          Git glob pathspecs (one per line or space-separated) of documentation
+          besides what is always docs: every `.md` file (any case) and every
+          `.experiment/events/*.jsonl`. A pull request that changes only docs
+          skips lint and test, and `gate` passes on the rest. Empty (the
+          default): no further docs.
         required: false
         type: string
         default: ""
       records-paths:
         description: >-
           Git glob pathspecs (as docs-paths) of the record or documentation paths this
-          project's own tests READ, `.airia/` ones included (the only way to name them: the
+          project's own tests READ (`.md` files and experiment event logs apart: they
+          are always docs), `.airia/` ones included (the only way to name them: the
           `.airia/` rail is lifted for what is listed here). A pull request whose every
           changed path is in docs-paths or here, with at least one here, runs only
           `records-tests` and skips lint, the other tests and the coverage job. Needs
@@ -357,8 +362,9 @@ jobs:
     permissions:
       contents: read
     outputs:
-      code: ${{ steps.diff.outputs.code }}
-      scope: ${{ steps.diff.outputs.scope }}
+      # A fast path whose marker could not be uploaded runs everything instead (airia-ci#204).
+      code: ${{ steps.marker.outcome == 'failure' && 'true' || steps.diff.outputs.code }}
+      scope: ${{ steps.marker.outcome == 'failure' && 'all' || steps.diff.outputs.scope }}
       # How many shard jobs each Python has (1: the single, unsharded job) and their indexes, for the matrix.
       shards: ${{ steps.shards.outputs.shards }}
       shard-matrix: ${{ steps.shards.outputs.matrix }}
@@ -393,7 +399,7 @@ jobs:
           echo "shards=$total" >> "$GITHUB_OUTPUT"
           # Unsharded is the single index 0, which the job name does not show.
           echo "matrix=$(jq -cn --argjson n "$total" 'if $n == 1 then [0] else [range(1; $n + 1)] end')" >> "$GITHUB_OUTPUT"
-      - if: github.event_name == 'pull_request' && (inputs.docs-paths != '' || (inputs.records-paths != '' && inputs.records-tests != ''))
+      - if: github.event_name == 'pull_request'
         timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -418,14 +424,17 @@ jobs:
           if [ -z "${RECORDS_TESTS// /}" ] || [ "$RATCHET" = true ]; then
             rpatterns=()
           fi
-          if [ "$EVENT" != pull_request ] || [ "$(( ${#patterns[@]} + ${#rpatterns[@]} ))" -eq 0 ]; then
-            echo "Every gate runs: no docs-paths or records-paths, or not a pull request ($EVENT)."
+          if [ "$EVENT" != pull_request ]; then
+            echo "Every gate runs: not a pull request ($EVENT)."
           elif ! git rev-parse -q --verify 'HEAD^2' > /dev/null; then
             echo "::notice title=Every gate runs::the checkout is not the PR's merge commit, so its change cannot be read"
           else
             # --no-renames: a moved file counts at its old path and at its new one.
             changed="$(git diff --no-renames --name-only 'HEAD^1' HEAD)"
-            excluded=()
+            # Always docs, whatever the inputs and the rails say (airia-ci#124): a `.md` file in any case, and an experiment
+            # event log. They are taken out of every list below.
+            auto=(':(exclude,glob,icase)**/*.md' ':(exclude,glob)**/.experiment/events/*.jsonl')
+            excluded=("${auto[@]}")
             for p in "${patterns[@]}"; do
               excluded+=(":(glob,exclude)$p")
             done
@@ -439,11 +448,11 @@ jobs:
             always_code=(.github '**/tests/**' '**/test/**' '**/*.py' '**/*.pyi' '**/*.toml' '**/uv.lock'
               '**/.python-version' '**/setup.cfg' '**/*.ini' '**/.importlinter' '**/.coveragerc'
               '**/requirements*.txt' '**/Dockerfile*')
-            never="$(git diff --no-renames --name-only 'HEAD^1' HEAD -- "${always_code[@]/#/:(glob)}")"
+            never="$(git diff --no-renames --name-only 'HEAD^1' HEAD -- "${always_code[@]/#/:(glob)}" "${auto[@]}")"
             # `.airia/` is never docs (suites read it): only what records-paths names is lifted out of that rail.
             # The two baselines the lint job tightens are never lifted, whatever records-paths says.
             airia_never=(.airia/ruff-baseline.json .airia/debt-baseline.json)
-            airia="$(git diff --no-renames --name-only 'HEAD^1' HEAD -- .airia "${rexcluded[@]}"
+            airia="$(git diff --no-renames --name-only 'HEAD^1' HEAD -- .airia "${auto[@]}" "${rexcluded[@]}"
               git diff --no-renames --name-only 'HEAD^1' HEAD -- "${airia_never[@]}")"
             if [ -z "$changed" ]; then
               echo "Every gate runs: the pull request changes no file."
@@ -464,6 +473,26 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "scope=$scope" >> "$GITHUB_OUTPUT"
           echo "code changed: $code (scope: $scope)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Name the fast-path marker
+        id: marker-name
+        if: steps.diff.outputs.scope != 'all'
+        timeout-minutes: 5
+        env:
+          SCOPE: ${{ steps.diff.outputs.scope }}
+        run: |
+          # Tells `tree-tested` this run did not test the tree (airia-ci#204). Unique, so two calls in one run never collide.
+          echo "$SCOPE" > "$RUNNER_TEMP/airia-ci-fast-path.txt"
+          echo "artifact=airia-ci-fast-path-$RANDOM$RANDOM$RANDOM" >> "$GITHUB_OUTPUT"
+      - name: Mark the run as a fast-path run
+        id: marker
+        if: steps.diff.outputs.scope != 'all'
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.marker-name.outputs.artifact }}
+          path: ${{ runner.temp }}/airia-ci-fast-path.txt
+          retention-days: 90
 
   lint:
     needs: [changes]

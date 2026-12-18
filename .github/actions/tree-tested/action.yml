@@ -5,11 +5,18 @@ name: Was this tree already tested
 description: >-
   On a push, output `tested=true` only when the pushed commit's tree is byte-identical to
   the head of the pull request that merged it AND the same workflow passed on that head
-  as a pull_request run. Anything else, an API error included, is `tested=false`.
+  as a pull_request run that took no docs-only or records-only fast path. Anything else,
+  an API error included, is `tested=false`.
 
 # WHY. A merge to main usually produces a tree equal to the PR head's (25 of the last 30
 # merges in AIRIA-process, 17 of 30 in AIRIA-framework), and every merge reran the full
 # PR suite. Same tree, same workflow, already green: the rerun proves nothing new.
+#
+# A FAST-PATH RUN IS NOT PROOF (airia-ci#204). The `changes` action and the Python gate
+# upload an artifact `airia-ci-fast-path-*` when they skip tests. A run with one, a run
+# created before the marker existed (`MARKER_SINCE` in tree_tested.py), or a run over 30
+# days older than the merge is `false`. A lane whose own classifier skips tests without
+# these two is not seen.
 #
 # FAIL OPEN. Only a `push` can be `true`; schedule, workflow_dispatch and pull_request
 # always run in full. No merged PR, another tree, no green run, any API error: `false`.
@@ -41,7 +48,7 @@ inputs:
 
 outputs:
   tested:
-    description: "`true` only for a push whose tree equals the merged PR head's tree and whose head passed `workflow` as a pull_request run; otherwise `false`."
+    description: "`true` only for a push whose tree equals the merged PR head's tree and whose head passed `workflow` as a full (not fast-path) pull_request run; otherwise `false`."
     value: ${{ steps.decide.outputs.tested }}
   reason:
     description: "One line: the PR, head sha and run URL when `true`; why not when `false`."

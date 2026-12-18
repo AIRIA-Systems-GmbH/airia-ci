@@ -38,13 +38,10 @@ jobs:
       - id: changes
         uses: ./.github/actions/changes
         with:
-          # Audited: no test reads these (tests read HOWTO.md and README.md, so those run everything).
-          # The ungated `coverage` job reruns the whole suite and is the backstop.
+          # Audited: no test reads these. Every `.md` file is docs already (airia-ci#124), HOWTO.md and README.md
+          # included although tests read them: the ungated `coverage` job reruns the whole suite and is the backstop.
           skip-paths: |
             design/**
-            runners/*.md
-            CONTRIBUTING.md
-            BACKLOG.md
 
   unittest:
     needs: changes
