@@ -62,7 +62,8 @@ inputs:
     description: >-
       Pathspecs (same form) skippable only when the file's status is `modified`: an
       added, removed or renamed file under them is code. For record kinds a lane
-      reads by name but not by content (airia-ci#175).
+      reads by name but not by content (airia-ci#175). `.md` files and
+      experiment event logs are always docs, whatever their status.
     required: false
     default: ""
   records-paths:
