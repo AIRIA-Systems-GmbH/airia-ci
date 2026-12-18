@@ -20,8 +20,32 @@ SCRIPT = ROOT / ".github/actions/changes/changes.sh"
 STEP = "Classify the changed paths"
 FILES = r"repos/o/r/pulls/7/files"
 DOCS = "*.md\ndocs/**"
-# A records-aware lane lists the record paths it audited, never a bare `*.md` (that matches every directory).
-RECORDS = "README.md docs/** .airia/memory/task/*.md .airia/memory/issue/*.md"
+# A records-aware lane lists the record paths it audited. `.md` records need no line (airia-ci#124), so these are JSON.
+RECORDS = "docs/** .airia/memory/task/*.json .airia/memory/issue/*.json"
+
+# The files that are docs with no list set (airia-ci#124), and their near misses; reusable-python-gate runs the same table.
+ALWAYS_DOCS = [
+    [".airia/memory/x.md"],
+    ["README.MD", "a.Md"],
+    [".github/claude-review.md", "tests/data/case.md", ".airia/memory/plan/P-1.md"],
+    [".experiment/events/a.jsonl"],
+    [".experiment/events/a.jsonl", ".airia/memory/x.md"],
+    ["sub/dir/.experiment/events/x.jsonl"],
+]
+NOT_DOCS = [
+    [".airia/memory/x.md", "src/a.py"],
+    [".airia/memory/x.md", ".airia/memory/y.json"],
+    [".experiment/other.json"],
+    [".experiment/events/a.jsonl", "src/a.py"],
+    [".experiment/events/sub/a.jsonl"],
+    [".experiment/events/a.json"],
+    [".experiment/events/a.JSONL"],
+    [".experiment/a.jsonl"],
+    ["events/a.jsonl"],
+    ["x.experiment/events/a.jsonl"],
+    ["x.md/a.py"],
+    ["notes.mdx"],
+]
 
 
 def listing(*names, renamed=None):
@@ -48,36 +72,54 @@ class Changes(unittest.TestCase):
 
     def test_a_modified_only_path_skips_an_edit_but_not_an_add_a_delete_or_a_rename(self):
         # AIRIA-process's rule (airia-ci#175): an M edit of a task record is skippable, anything else is code.
-        mod = {"MODIFIED_SKIP_PATHS": ".airia/memory/task/*.md"}
-        path = ".airia/memory/task/T-1.md"
+        mod = {"MODIFIED_SKIP_PATHS": ".airia/memory/task/*.json"}
+        path = ".airia/memory/task/T-1.json"
         for status, want in (("modified", "none"), ("added", "all"), ("removed", "all"), ("renamed", "all")):
             with self.subTest(status=status):
                 self.assertEqual(self.scope([{"filename": path, "status": status}], **mod), want)
-        renamed = [{"filename": ".airia/memory/task/T-2.md", "previous_filename": path, "status": "renamed"}]
+        renamed = [{"filename": ".airia/memory/task/T-2.json", "previous_filename": path, "status": "renamed"}]
         self.assertEqual(self.scope(renamed, **mod), "all")
         self.assertEqual(self.scope([{"filename": path}], **mod), "all", "no status: code")
 
     def test_a_modified_only_path_beside_a_skip_path_is_none_and_beside_code_is_all(self):
-        mod = {"MODIFIED_SKIP_PATHS": ".airia/memory/task/*.md"}
-        edit = {"filename": ".airia/memory/task/T-1.md", "status": "modified"}
+        mod = {"MODIFIED_SKIP_PATHS": ".airia/memory/task/*.json"}
+        edit = {"filename": ".airia/memory/task/T-1.json", "status": "modified"}
         self.assertEqual(self.scope([edit, {"filename": "README.md", "status": "added"}], skip="*.md", **mod), "none")
         self.assertEqual(self.scope([edit, {"filename": "src/app.py", "status": "modified"}], skip="*.md", **mod), "all")
 
     def test_records_scope_needs_every_path_skippable_or_a_record_and_one_record(self):
         rec = {"RECORDS_PATHS": "stories/**"}
         for names, skip, want, code in (
-            (["stories/a.md"], "docs/**", "records", "true"),
-            (["stories/a.md", "docs/x.md"], "docs/**", "records", "true"),
-            (["docs/x.md"], "docs/**", "none", "false"),
-            (["stories/a.md", "src/app.py"], "docs/**", "all", "true"),
-            (["other/a.md"], "docs/**", "all", "true"),
+            (["stories/a.yaml"], "docs/**", "records", "true"),
+            (["stories/a.yaml", "docs/x.md"], "docs/**", "records", "true"),
+            (["docs/x.png"], "docs/**", "none", "false"),
+            (["stories/a.yaml", "src/app.py"], "docs/**", "all", "true"),
+            (["other/a.yaml"], "docs/**", "all", "true"),
         ):
             with self.subTest(names=names):
                 got_code = self.classify(listing(*names), skip=skip, **rec)[0]
                 self.assertEqual((self.last_scope, got_code), (want, code))
 
     def test_records_alone_without_skip_paths_is_still_records(self):
-        self.assertEqual(self.scope(listing("stories/a.md"), skip="", RECORDS_PATHS="stories/**"), "records")
+        self.assertEqual(self.scope(listing("stories/a.yaml"), skip="", RECORDS_PATHS="stories/**"), "records")
+
+    def test_md_files_and_event_logs_are_docs_with_no_list_set(self):
+        # airia-ci#124: unconditional, so a lane that names no path at all still gets the fast path for these.
+        for names in ALWAYS_DOCS:
+            with self.subTest(names=names):
+                code = self.classify(listing(*names), skip="")[0]
+                self.assertEqual((self.last_scope, code), ("none", "false"))
+        for names in NOT_DOCS:
+            with self.subTest(names=names):
+                code = self.classify(listing(*names), skip="")[0]
+                self.assertEqual((self.last_scope, code), ("all", "true"))
+
+    def test_docs_files_beat_records_paths_and_the_modified_only_rule(self):
+        rec = {"RECORDS_PATHS": ".airia/** .experiment/**"}
+        self.assertEqual(self.scope(listing(".airia/memory/x.md", ".experiment/events/a.jsonl"), **rec), "none")
+        self.assertEqual(self.scope(listing(".airia/memory/x.md", ".airia/y.json"), **rec), "records")
+        mod = {"MODIFIED_SKIP_PATHS": ".airia/**"}
+        self.assertEqual(self.scope([{"filename": ".airia/memory/x.md", "status": "added"}], **mod), "none")
 
     def test_every_other_case_has_scope_all(self):
         for event in ("push", "merge_group"):
@@ -89,17 +131,17 @@ class Changes(unittest.TestCase):
     def test_docs_only_is_not_code(self):
         code, summary, r = self.classify(listing("README.md", "docs/a/b.png", "HOWTO.md"))
         self.assertEqual(code, "false")
-        self.assertIn("all 3 changed paths match", summary)
+        self.assertIn("all 3 changed paths are docs", summary)
         self.assertEqual(len(r.summary.read_text().splitlines()), 1, "one summary line")
 
     def test_a_record_table(self):
         # The lane lists the records it audited as unread by its tests: only those are skippable.
         table = [
-            ([".airia/memory/task/T-1.md"], "false"),
-            ([".airia/memory/issue/I-1.md", "docs/x.md"], "false"),
-            ([".airia/memory/plan/P-1.md"], "true"),  # a record kind the lane did not list
+            ([".airia/memory/task/T-1.json"], "false"),
+            ([".airia/memory/issue/I-1.json", "docs/x.md"], "false"),
+            ([".airia/memory/plan/P-1.json"], "true"),  # a record kind the lane did not list
             ([".airia/config/settings.json"], "true"),
-            ([".airia/memory/task/T-1.md", "src/app.py"], "true"),
+            ([".airia/memory/task/T-1.json", "src/app.py"], "true"),
         ]
         for names, want in table:
             with self.subTest(names=names):
@@ -108,7 +150,7 @@ class Changes(unittest.TestCase):
     def test_a_mixed_change_is_code_and_the_summary_counts_the_match(self):
         code, summary, _ = self.classify(listing("README.md", "src/app.py"))
         self.assertEqual(code, "true")
-        self.assertIn("1 of 2 changed paths match", summary)
+        self.assertIn("1 of 2 changed paths are docs or match", summary)
 
     def test_a_rename_counts_both_sides(self):
         # A code file renamed to .md: its new path is docs, its old one is not.
@@ -117,10 +159,10 @@ class Changes(unittest.TestCase):
 
     def test_a_pattern_is_a_git_pathspec(self):
         # `*` crosses `/` by default and `:(glob)` stops at it, as in reusable-python-gate's docs-paths.
-        files = listing("a/b/c.md")
-        self.assertEqual(self.code(files, skip="*.md"), "false")
-        self.assertEqual(self.code(files, skip=":(glob)*.md"), "true")
-        self.assertEqual(self.code(files, skip=":(glob)**/*.md"), "false")
+        files = listing("a/b/c.txt")
+        self.assertEqual(self.code(files, skip="*.txt"), "false")
+        self.assertEqual(self.code(files, skip=":(glob)*.txt"), "true")
+        self.assertEqual(self.code(files, skip=":(glob)**/*.txt"), "false")
         self.assertEqual(self.code(files, skip="a"), "false", "a directory covers what is under it")
 
     def test_3000_files_is_code_because_the_api_stops_there(self):
@@ -136,14 +178,15 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.code([]), "true")
         self.assertEqual(self.classify(api={"text": ""})[0], "true")
 
-    def test_an_empty_skip_paths_is_code(self):
+    def test_an_empty_skip_paths_still_reads_the_list_and_skips_only_the_docs_files(self):
         for skip in ("", "  \n ", None):
-            with self.subTest(skip=skip):
-                r = Runner(self, [[FILES, {"json": listing("README.md")}]])
-                env = {} if skip is None else {"SKIP_PATHS": skip}
-                r.script(SCRIPT, EVENT="pull_request", REPO="o/r", PR_NUMBER="7", **env)
-                self.assertEqual(r.outputs()["code"], "true")
-                self.assertEqual(r.calls(), [], "no skip-paths: the API is not even asked")
+            for name, want in (("README.md", "false"), ("data.txt", "true")):
+                with self.subTest(skip=skip, name=name):
+                    r = Runner(self, [[FILES, {"json": listing(name)}]])
+                    env = {} if skip is None else {"SKIP_PATHS": skip}
+                    r.script(SCRIPT, EVENT="pull_request", REPO="o/r", PR_NUMBER="7", **env)
+                    self.assertEqual(r.outputs()["code"], want)
+                    self.assertEqual(len(r.calls()), 1)
 
     def test_other_events_are_code(self):
         for event in ("push", "merge_group", "workflow_dispatch", "schedule", ""):
@@ -184,13 +227,31 @@ class Changes(unittest.TestCase):
                                            "RECORDS_PATHS", "GH_TOKEN"})
         self.assertEqual(step["env"]["RECORDS_PATHS"], "${{ inputs.records-paths }}")
         self.assertEqual(step["env"]["MODIFIED_SKIP_PATHS"], "${{ inputs.modified-skip-paths }}")
-        self.assertEqual(yaml.safe_load(ACTION.read_text())["outputs"]["scope"]["value"], "${{ steps.classify.outputs.scope }}")
+        outputs = yaml.safe_load(ACTION.read_text())["outputs"]
+        # A fast path is published only with an uploaded marker; otherwise everything runs (airia-ci#204).
+        missing = "steps.marker.outputs.artifact-id == ''"
+        self.assertEqual(outputs["scope"]["value"], f"${{{{ {missing} && 'all' || steps.classify.outputs.scope }}}}")
+        self.assertEqual(outputs["code"]["value"], f"${{{{ {missing} && 'true' || steps.classify.outputs.code }}}}")
         self.assertEqual(step["env"]["GH_TOKEN"], "${{ inputs.github-token }}")
         self.assertEqual(yaml.safe_load(ACTION.read_text())["inputs"]["github-token"]["default"], "${{ github.token }}")
         r = Runner(self, [[FILES, {"json": listing("docs/a.md")}]])
         p = r.run(ACTION, STEP, EVENT="pull_request", REPO="o/r", PR_NUMBER="7", SKIP_PATHS=DOCS)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(r.outputs()["code"], "false")
+
+    def test_a_fast_path_run_uploads_a_marker_and_a_full_run_does_not(self):
+        # tree-tested reads the artifact's name (airia-ci#204): without it a docs-only run would count as a tested tree.
+        _, name, upload = yaml.safe_load(ACTION.read_text())["runs"]["steps"]
+        for step in (name, upload):
+            self.assertEqual(step["if"], "steps.classify.outputs.scope != 'all'")
+        self.assertIs(upload["continue-on-error"], True)
+        self.assertRegex(upload["uses"], r"^actions/upload-artifact@[0-9a-f]{40}")
+        self.assertEqual(upload["with"]["name"], "${{ steps.name.outputs.artifact }}")
+        r = Runner(self)
+        p = r.run(ACTION, "Name the fast-path marker", SCOPE="records")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertRegex(r.outputs()["artifact"], r"^airia-ci-fast-path-\d+$")
+        self.assertEqual((r.tmp / "airia-ci-fast-path.txt").read_text(), "records\n")
 
 
 if __name__ == "__main__":

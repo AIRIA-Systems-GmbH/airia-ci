@@ -234,7 +234,7 @@ What the gate expects of the repository. It fails, and says what is missing, whe
 | Check | What it runs | Required |
 |---|---|---|
 | `ci / lint` | ruff check, ruff format --check, the [ruff floor and the `# noqa` baseline](#ruff-the-floor-and-the-suppression-baseline), the type checker, import-linter (when configured) | |
-| `ci / changes` | whether the PR touched anything but `docs-paths`; with that input empty, always yes | |
+| `ci / changes` | whether the PR touched anything but docs (`.md` files, experiment event logs, `docs-paths`) | |
 | `ci / test …` | pytest per Python, at the coverage floor, listing the slowest tests (`--durations`) | |
 | `ci / security` | reuse lint, pip-audit over the locked requirements, gitleaks over the tree, zizmor over `.github/` | |
 | **`ci / gate`** | red unless every job above, and every extra job, succeeded; a skipped job is not a pass, except `lint` and `test` on a docs-only PR | required |
@@ -306,18 +306,17 @@ That is four jobs: the three groups and `rest`, the whole suite with an `--ignor
 
 **Different workspace paths.** Coverage data holds absolute paths. If your runners check out to different directories, map them onto your tree in `pyproject.toml` (the `coverage` job reads it; `relative_files` is then not needed): `[tool.coverage.paths]` with `source = ["src/", "*/src/"]`, the first entry your own directory.
 
-**The docs-only fast path** (`docs-paths`, off by default). A PR that changes only documentation need not wait for the test matrix. Name your documentation as git glob pathspecs, one per line:
+**The docs-only fast path.** A PR that changes only documentation need not wait for the test matrix. Every `.md` file (any case), wherever it lives (`.airia/`, `.github/` and `tests/` included), and every experiment event log (a `.jsonl` file directly under an `events/` folder of an `.experiment/` folder) is documentation, with no input set (airia-ci#124). Name any other documentation in `docs-paths` as git glob pathspecs, one per line:
 
 ```yaml
     with:
       docs-paths: |
         docs/**
-        **/*.md
 ```
 
-When every path a pull request changes matches one (for a rename, both the old and the new path), `ci / lint` and `ci / test` are skipped and `ci / gate` passes on the rest: `security`, which still checks the docs for REUSE information and secrets, and every extra job. In glob pathspecs `*` stops at `/`, so `*.md` is the top level only and `**/*.md` is every directory. Everything still runs on a push to the default branch, on any event but a pull request, and on a PR that changes no file. Some paths are never docs, whatever the patterns say: `.airia/` (suites read it), `.github/`, every `tests/` or `test/` directory, Python sources, and the files that configure the tools or the build (any `*.toml`, `uv.lock`, `.python-version`, `setup.cfg`, `*.ini`, `.importlinter`, `.coveragerc`, `requirements*.txt`, `Dockerfile*`). Name your documentation narrowly all the same: anything else a pattern matches, such as a fixture outside `tests/`, skips the tests. The required checks stay `ci / gate` and the review, so the ruleset does not change.
+When every path a pull request changes is documentation (for a rename, both the old and the new path), `ci / lint` and `ci / test` are skipped and `ci / gate` passes on the rest: `security`, which still checks the docs for REUSE information and secrets, and every extra job. In glob pathspecs `*` stops at `/`, so `docs/*` is one level and `docs/**` is everything under `docs/`. Everything still runs on a push to the default branch, on any event but a pull request, and on a PR that changes no file. Apart from `.md` files and event logs, some paths are never docs, whatever the patterns say: `.airia/` (suites read it), `.github/`, every `tests/` or `test/` directory, Python sources, and the files that configure the tools or the build (any `*.toml`, `uv.lock`, `.python-version`, `setup.cfg`, `*.ini`, `.importlinter`, `.coveragerc`, `requirements*.txt`, `Dockerfile*`). Name your documentation narrowly all the same: anything else a pattern matches, such as a fixture outside `tests/`, skips the tests. The required checks stay `ci / gate` and the review, so the ruleset does not change.
 
-**The records fast path** (`records-paths` and `records-tests`, off by default; airia-ci#175). `docs-paths` skips what your tests do not read. For the record or doc paths they DO read (your `stories/`, `.airia/memory/` kinds), name them in `records-paths` and the pytest arguments of the tests that read them in `records-tests` (a marker, `-m records`, or test paths). A pull request whose every changed path is in `docs-paths` or `records-paths`, with at least one in `records-paths`, runs `ci / test` on `records-tests` only, at no coverage floor, and skips `ci / lint` and the coverage job; `ci / gate` passes on that subset, and `security` and your extra jobs still run. This is the only way a `.airia/` path is lifted out of the never-docs rail, and only the ones you list. It is off without `records-tests`, and with `debt-ratchet`. Build `records-tests` from your own grep of what reads those paths: a test that reads a record and is not listed is not run before the merge (the push to the default branch runs everything, so a miss shows on main).
+**The records fast path** (`records-paths` and `records-tests`, off by default; airia-ci#175). `docs-paths` skips what your tests do not read. For the record or doc paths they DO read (your `stories/`, `.airia/memory/` kinds), name them in `records-paths` and the pytest arguments of the tests that read them in `records-tests` (a marker, `-m records`, or test paths). A pull request whose every changed path is in `docs-paths` or `records-paths`, with at least one in `records-paths`, runs `ci / test` on `records-tests` only, at no coverage floor, and skips `ci / lint` and the coverage job; `ci / gate` passes on that subset, and `security` and your extra jobs still run. Both inputs govern only files that are not documentation already: a PR of `.md` files and event logs alone runs no records tests, whatever `records-paths` lists. For every other `.airia/` path this is the only way it is lifted out of the never-docs rail, and only the ones you list. It is off without `records-tests`, and with `debt-ratchet`. Build `records-tests` from your own grep of what reads those paths: a test that reads a record and is not listed is not run before the merge (the push to the default branch runs everything, so a miss shows on main).
 
 An extra job of your own goes before the gate, and its result is handed in:
 
@@ -362,7 +361,6 @@ jobs:
         uses: AIRIA-Systems-GmbH/airia-ci/.github/actions/changes@main
         with:
           skip-paths: |
-            *.md
             docs/**
 
   test:
@@ -371,7 +369,9 @@ jobs:
     # ... the lane's heavy job, unchanged
 ```
 
-`code` is `'false'` only for a `pull_request` whose every changed path matches `skip-paths`. It is `'true'` for anything else: a push or `merge_group` event, an empty file list, 3000 files (the API's cap), a failed or cut read, an empty `skip-paths`, one path that matches none of it. The step summary says how many paths matched.
+Two kinds of file are always docs, in every repository and with no input (airia-ci#124): every `.md` file (any case), wherever it lives (`.airia/`, `.github/` and `tests/` included), and every experiment event log, a `.jsonl` file directly under an `events/` folder of an `.experiment/` folder. They beat `records-paths`.
+
+`code` is `'false'` only for a `pull_request` whose every changed path is one of those or matches `skip-paths`. It is `'true'` for anything else: a push or `merge_group` event, an empty file list, 3000 files (the API's cap), a failed or cut read, one path that is neither. The step summary says how many paths matched.
 
 - **The `if` must fail open too.** A bare `if: needs.changes.outputs.code != 'false'` gets GitHub's implicit `success()`: if `changes` itself fails, the heavy job is skipped and a skipped job satisfies the required check, so a broken classifier would merge untested code. Use the full condition above: it runs the job whenever `changes` did not succeed (airia-ci#176).
 - **Gate only the heavy jobs** (test, lint, type-check) with the `if`. **Never** a security, REUSE or gitleaks job: they run on every pull request. A job-level `if` reports the required check as skipped, which satisfies it; do not use `on.paths` or `paths-ignore`, which leave a required check pending. A job that `needs` a gated job is skipped too: give it `if: ${{ !cancelled() && needs.test.result != 'failure' }}`, or the skip reaches it.
@@ -381,14 +381,14 @@ jobs:
 
 | Lane | `skip-paths` |
 | --- | --- |
-| Docs only | `*.md` and `docs/**` |
-| Records-aware (a repository whose records live under `.airia/`) | the docs lines, **minus** `*.md` (it also matches `.airia/**/*.md`), plus **only** the record paths audited as unread by its tests, e.g. `README.md`, `docs/**`, `.airia/memory/task/*.md`, `.airia/memory/issue/*.md`, `.airia/handover/*.md` |
+| Docs only | `docs/**` (`.md` needs no line) |
+| Records-aware (a repository whose records live under `.airia/`) | `docs/**`, plus **only** the non-`.md` record paths audited as unread by its tests (its `.md` records are docs already) |
 
-A records-aware lane lists each record path it has audited, one by one; a record kind it did not list (a plan, a config file, a record a test globs by file name) is code. Add one `skip-paths` line only with the audit in the pull request.
+A records-aware lane lists each non-`.md` record path it has audited, one by one; one it did not list (a config file, a JSON record) is code. Add one `skip-paths` line only with the audit in the pull request.
 
 ## Skip the rerun of an already-tested tree
 
-A merge to the default branch usually produces a tree byte-identical to the pull request's head (most merges in AIRIA-process and AIRIA-framework), and the push run repeats the whole PR suite. The `tree-tested` action says when that repeat proves nothing: on a `push`, `tested` is `'true'` only when the pushed commit's tree equals the tree of the head of the PR that merged it **and** the same workflow passed on that head as a `pull_request` run. No merged PR, another tree, no green run, or any API error gives `'false'`; `pull_request`, `schedule`, `workflow_dispatch` and `merge_group` always give `'false'`, so they run in full. The reason (PR, head sha, run URL) is an output and on the step summary.
+A merge to the default branch usually produces a tree byte-identical to the pull request's head (most merges in AIRIA-process and AIRIA-framework), and the push run repeats the whole PR suite. The `tree-tested` action says when that repeat proves nothing: on a `push`, `tested` is `'true'` only when the pushed commit's tree equals the tree of the head of the PR that merged it **and** the same workflow passed on that head as a `pull_request` run that tested everything. No merged PR, another tree, no green run, a fast-path run, or any API error gives `'false'`; `pull_request`, `schedule`, `workflow_dispatch` and `merge_group` always give `'false'`, so they run in full. The reason (PR, head sha, run URL) is an output and on the step summary.
 
 ```yaml
 jobs:
@@ -409,6 +409,7 @@ jobs:
     # ... the heavy job, unchanged
 ```
 
+- **A docs-only or records-only run does not count** (airia-ci#204), so the push after such a merge runs everything. The `changes` action and the Python gate upload an artifact `airia-ci-fast-path-*` when they skip tests; `tree-tested` answers `'false'` for a run that has one, for a run created before 2026-12-20 (UTC, when the marker started) and for a merge over 30 days after its run. A classifier of your own that skips tests on a pull request is not seen: upload an artifact whose name starts `airia-ci-fast-path-` when it does.
 - **Gate only the heavy jobs.** Security, REUSE and gitleaks keep running. With the `changes` action too, combine both conditions in one `if`.
 - **The required aggregate check must treat the skip as passing**, as it does a records-only skip: a gate job with `if: always()` that fails only on `failure` or `cancelled` results of its needs, never on `skipped`. A job that `needs` a skipped job is skipped too: give it `!cancelled() && needs.test.result != 'failure'`.
 - **The name must be this workflow's file**: the PR run is looked up with `GET /actions/workflows/<workflow>/runs?head_sha=…&event=pull_request&status=success`. A different workflow's green run never counts.

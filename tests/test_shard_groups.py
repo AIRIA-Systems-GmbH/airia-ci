@@ -408,7 +408,8 @@ class RecordsOnlyPrUnderTheRatchet(unittest.TestCase):
     def records_only_pr(self, r: Runner, ratchet: str) -> tuple[Path, str]:
         """`changes` on a real merge commit that touches only a records path; (checkout, the scope it says)."""
         repo = r.tmp / "repo"
-        for name in ("tests/engine/t", "tests/api/t", ".airia/memory/story/S1.md"):
+        # Not a `.md` record: those are docs, so a PR of them alone runs no records tests (airia-ci#124).
+        for name in ("tests/engine/t", "tests/api/t", ".airia/memory/story/S1.yaml"):
             (repo / name).parent.mkdir(parents=True, exist_ok=True)
             (repo / name).write_text("base")
         # Dates long past, so the standard applies: any failing id is outside the baseline.
@@ -417,7 +418,7 @@ class RecordsOnlyPrUnderTheRatchet(unittest.TestCase):
         git(repo, "add", "-A")
         git(repo, "commit", "-qm", "base")
         git(repo, "checkout", "-qb", "pr")
-        (repo / ".airia/memory/story/S1.md").write_text("changed")
+        (repo / ".airia/memory/story/S1.yaml").write_text("changed")
         git(repo, "commit", "-qam", "pr")
         git(repo, "checkout", "-q", "main")
         git(repo, "merge", "-q", "--no-ff", "-m", "merge", "pr")

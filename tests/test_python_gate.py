@@ -29,6 +29,7 @@ from pathlib import Path
 
 import yaml
 from steps import ROOT, Runner
+from test_changes import ALWAYS_DOCS, NOT_DOCS
 
 WORKFLOW = ROOT / ".github/workflows/reusable-python-gate.yml"
 SHARD_PY = ROOT / ".github/actions/python-toolchain/shard.py"
@@ -198,19 +199,27 @@ class Shape(unittest.TestCase):
                                  if name in conditions else None)
                 self.assertNotIn("continue-on-error", job)
                 for s in job["steps"]:
-                    self.assertNotIn("continue-on-error", s)
+                    # The marker upload may fail: the outputs of `changes` then run everything.
+                    if s.get("name") != "Mark the run as a fast-path run":
+                        self.assertNotIn("continue-on-error", s)
                     if not s.get("uses", "").startswith("actions/checkout@") and s.get("name") not in (
-                            "Test budget report", "Upload this shard's coverage data"):
+                            "Test budget report", "Upload this shard's coverage data", "Name the fast-path marker",
+                            "Mark the run as a fast-path run"):
                         self.assertNotIn("if", s)
 
     def test_changes_reads_the_merge_commit_only_when_it_needs_to(self):
-        count, checkout, diff = JOBS["changes"]["steps"]
-        self.assertEqual(checkout["if"], "github.event_name == 'pull_request' && (inputs.docs-paths != '' || "
-                                         "(inputs.records-paths != '' && inputs.records-tests != ''))")
+        count, checkout, diff, name, upload = JOBS["changes"]["steps"]
+        # `.md` files are docs with no input set (airia-ci#124), so every pull request is read; nothing else is.
+        self.assertEqual(checkout["if"], "github.event_name == 'pull_request'")
+        for step in (name, upload):
+            self.assertEqual(step["if"], f"steps.{diff['id']}.outputs.scope != 'all'")
+        self.assertIs(upload["continue-on-error"], True)
+        self.assertEqual(upload["with"]["name"], f"${{{{ steps.{name['id']}.outputs.artifact }}}}")
         self.assertEqual(checkout["with"], {"fetch-depth": 2, "persist-credentials": False})
         self.assertNotIn("ref", checkout["with"])  # the default on a pull request: refs/pull/N/merge
-        self.assertEqual(JOBS["changes"]["outputs"], {"code": f"${{{{ steps.{diff['id']}.outputs.code }}}}",
-                                                      "scope": f"${{{{ steps.{diff['id']}.outputs.scope }}}}",
+        failed = f"steps.{upload['id']}.outputs.artifact-id == ''"
+        self.assertEqual(JOBS["changes"]["outputs"], {"code": f"${{{{ {failed} && 'true' || steps.{diff['id']}.outputs.code }}}}",
+                                                      "scope": f"${{{{ {failed} && 'all' || steps.{diff['id']}.outputs.scope }}}}",
                                                       "shards": f"${{{{ steps.{count['id']}.outputs.shards }}}}",
                                                       "shard-matrix": f"${{{{ steps.{count['id']}.outputs.matrix }}}}"})
 
@@ -627,14 +636,43 @@ class Changes(unittest.TestCase):
         self.assertIn("  src/app.py", out)
         self.assertNotIn("  docs/guide.md", out)
 
-    def test_no_docs_paths_is_todays_behaviour(self):
-        # Opt-in: without the input, a docs-only PR still runs every gate, and nothing is diffed.
-        self.pr({"docs/guide.md": "g2"})
+    def fresh(self, files: dict[str, str | None]) -> None:
+        git(self.repo, "reset", "-q", "--hard", self.base)
+        git(self.repo, "branch", "-qD", "pr") if "pr" in git(self.repo, "branch") else None
+        self.pr(files)
+
+    def test_md_files_and_event_logs_are_docs_with_no_input_set(self):
+        # airia-ci#124: the same table as the `changes` action, so the two classifiers cannot drift apart.
+        for table, want in ((ALWAYS_DOCS, ("false", "none")), (NOT_DOCS, ("true", "all"))):
+            for names in table:
+                with self.subTest(names=names):
+                    self.fresh(dict.fromkeys(names, "changed"))
+                    self.assertEqual(self.scoped(docs="", tests="")[:2], want)
+
+    def test_docs_files_beat_records_paths_and_hold_with_the_debt_ratchet(self):
+        self.pr({".airia/memory/x.md": "x", ".experiment/events/a.jsonl": "{}"})
+        self.assertEqual(self.scoped(docs="", records=".airia/** .experiment/**")[:2], ("false", "none"))
+        self.assertEqual(self.scoped(docs="", ratchet="true")[:2], ("false", "none"))
+
+    def test_code_renamed_to_md_is_still_code(self):
+        self.pr(rename=("src/app.py", "src/app.md"))
+        self.assertEqual(self.code(docs="")[0], "true")
+
+    def test_without_docs_paths_another_file_runs_everything(self):
+        self.pr({"docs/logo.svg": "s", "README.md": "r2"})
         for docs in ("", " \n "):
             with self.subTest(docs=docs):
                 code, out = self.code(docs=docs)
                 self.assertEqual(code, "true")
-                self.assertIn("Every gate runs: no docs-paths", out)
+                self.assertIn("  docs/logo.svg", out)
+                self.assertNotIn("  README.md", out)
+
+    def test_a_fast_path_names_a_marker_artifact(self):
+        r = Runner(self)
+        p = r.run(WORKFLOW, "Name the fast-path marker", SCOPE="none")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertRegex(r.outputs()["artifact"], r"^airia-ci-fast-path-\d+$")
+        self.assertEqual((r.tmp / "airia-ci-fast-path.txt").read_text(), "none\n")
 
     def test_a_push_runs_everything(self):
         self.pr({"docs/guide.md": "g2"})
@@ -661,7 +699,7 @@ class Changes(unittest.TestCase):
 
     def test_some_paths_are_never_docs_whatever_the_patterns_say(self):
         # `.airia/` is read by suites; workflows, tests and tool configuration change what the gates do.
-        for path in (".airia/notes.md", ".github/workflows/ci.yml", "tests/data/case.md", "src/tests/case.json", "pyproject.toml",
+        for path in (".airia/notes.json", ".github/workflows/ci.yml", "tests/data/case.txt", "src/tests/case.json", "pyproject.toml",
                      "uv.lock", ".python-version", "docs/conf.py", "pytest.ini", "ruff.toml", ".coveragerc",
                      "requirements-dev.txt", "docker/Dockerfile"):
             with self.subTest(path=path):
@@ -688,23 +726,23 @@ class Changes(unittest.TestCase):
 
     def test_a_records_only_pr_has_scope_records_and_still_counts_as_code(self):
         # airia-ci#175: the lane's own records tests run; lint and the rest skip. `code` stays true for every caller.
-        self.pr({".airia/memory/story/S1.md": "s", "docs/guide.md": "g2"})
+        self.pr({".airia/memory/story/S1.yaml": "s", "docs/guide.md": "g2"})
         code, scope, out = self.scoped(records=".airia/memory/story/**")
         self.assertEqual((code, scope), ("true", "records"))
         self.assertIn("Records only", out)
         self.assertIn("scope: records", self.r.summary.read_text())
 
     def test_records_paths_lifts_only_what_it_names_out_of_the_airia_rail(self):
-        self.pr({".airia/memory/story/S1.md": "s", ".airia/memory/plan/P1.md": "p"})
+        self.pr({".airia/memory/story/S1.yaml": "s", ".airia/memory/plan/P1.yaml": "p"})
         self.assertEqual(self.scoped(records=".airia/memory/story/**")[:2], ("true", "all"))
         self.assertEqual(self.scoped(records=".airia/memory/**")[:2], ("true", "records"))
 
     def test_a_records_path_never_lifts_workflows_tests_or_code(self):
-        for path in (".github/workflows/ci.yml", "tests/data/case.md", "src/app.py", "pyproject.toml"):
+        for path in (".github/workflows/ci.yml", "tests/data/case.txt", "src/app.py", "pyproject.toml"):
             with self.subTest(path=path):
                 git(self.repo, "reset", "-q", "--hard", self.base)
                 git(self.repo, "branch", "-qD", "pr") if "pr" in git(self.repo, "branch") else None
-                self.pr({path: "changed", ".airia/memory/story/S1.md": "s"})
+                self.pr({path: "changed", ".airia/memory/story/S1.yaml": "s"})
                 self.assertEqual(self.scoped(records="**")[:2], ("true", "all"))
 
     def test_the_two_baselines_are_never_records(self):
@@ -720,16 +758,16 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.scoped(records=".airia/memory/**")[:2], ("false", "none"))
 
     def test_records_paths_without_records_tests_or_with_the_ratchet_is_off(self):
-        self.pr({".airia/memory/story/S1.md": "s"})
+        self.pr({".airia/memory/story/S1.yaml": "s"})
         self.assertEqual(self.scoped(records=".airia/memory/**", tests="")[:2], ("true", "all"))
         self.assertEqual(self.scoped(records=".airia/memory/**", ratchet="true")[:2], ("true", "all"))
 
     def test_records_paths_alone_without_docs_paths_works(self):
-        self.pr({".airia/memory/story/S1.md": "s"})
+        self.pr({".airia/memory/story/S1.yaml": "s"})
         self.assertEqual(self.scoped(docs="", records=".airia/memory/**")[:2], ("true", "records"))
 
     def test_a_records_pr_that_also_touches_an_unlisted_path_runs_everything(self):
-        self.pr({".airia/memory/story/S1.md": "s", "README.md": "r2"})
+        self.pr({".airia/memory/story/S1.yaml": "s", "README.rst": "r2"})
         self.assertEqual(self.scoped(records=".airia/memory/**")[:2], ("true", "all"))
 
 
