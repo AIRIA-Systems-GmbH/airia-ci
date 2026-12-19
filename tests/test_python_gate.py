@@ -259,6 +259,37 @@ class Shape(unittest.TestCase):
         self.assertEqual(list(review["jobs"]), ["claude-review"])
 
 
+class ArtifactQuota(unittest.TestCase):
+    """The org's artifact storage is capped (airia-ci#223): every upload is short-lived, and none can pass a gate vacuously."""
+
+    def uploads(self):
+        for path in sorted([*(ROOT / ".github/workflows").glob("*.yml"), *(ROOT / ".github/actions").glob("*/action.yml")]):
+            doc = yaml.safe_load(path.read_text())
+            jobs = doc.get("jobs", {}).values() if "jobs" in doc else [doc.get("runs", {})]
+            for job in jobs:
+                for step in job.get("steps", []):
+                    if step.get("uses", "").startswith("actions/upload-artifact@"):
+                        yield path.name, step
+
+    def test_every_upload_sets_a_short_retention(self):
+        found = list(self.uploads())
+        self.assertTrue(found)
+        for name, step in found:
+            with self.subTest(file=name, step=step.get("name")):
+                self.assertLessEqual(step["with"]["retention-days"], 7)
+
+    def test_the_fast_path_marker_may_fail_because_a_missing_one_runs_everything(self):
+        for name, step in self.uploads():
+            if step.get("id") == "marker":
+                with self.subTest(file=name):
+                    self.assertIs(step["continue-on-error"], True)
+
+    def test_shard_coverage_is_kept_one_day_and_its_absence_fails_the_coverage_job(self):
+        up = next(s for s in JOBS["test"]["steps"] if s.get("name") == "Upload this shard's coverage data")
+        self.assertEqual(up["with"]["retention-days"], 1)
+        self.assertNotIn("continue-on-error", up)  # a lost shard fails its own job: no gate reads the rest as complete
+
+
 class Steps(unittest.TestCase):
     def setUp(self):
         self.r = Runner(self)
