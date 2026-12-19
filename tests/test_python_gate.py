@@ -149,7 +149,7 @@ class Shape(unittest.TestCase):
             for s in JOBS[name]["steps"]:
                 self.assertEqual(s["timeout-minutes"], limit, f"{name}: {s.get('name') or s.get('uses')}")
         for s in steps:
-            if s is not pytest:  # the test job's other steps have no limit (even the shard upload)
+            if s is not pytest:  # the test job's other steps have no limit (even the shard hand-off)
                 self.assertNotIn("timeout-minutes", s, s.get("name") or s.get("uses"))
 
     def test_the_test_budget_is_a_warning_only_input_that_reaches_both_steps(self):
@@ -202,9 +202,11 @@ class Shape(unittest.TestCase):
                     # The marker upload may fail: the outputs of `changes` then run everything.
                     if s.get("name") != "Mark the run as a fast-path run":
                         self.assertNotIn("continue-on-error", s)
+                    # The shard hand-off steps wait for `shards > 1` / their shard index: an absent shard fails the verify step.
                     if not s.get("uses", "").startswith("actions/checkout@") and s.get("name") not in (
-                            "Test budget report", "Upload this shard's coverage data", "Name the fast-path marker",
-                            "Mark the run as a fast-path run"):
+                            "Test budget report", "Stage this shard's coverage data for the cache",
+                            "Hand this shard's coverage data to the coverage job", "Name the fast-path marker",
+                            "Mark the run as a fast-path run") and not s.get("uses", "").startswith("actions/cache/restore@"):
                         self.assertNotIn("if", s)
 
     def test_changes_reads_the_merge_commit_only_when_it_needs_to(self):
@@ -284,10 +286,18 @@ class ArtifactQuota(unittest.TestCase):
                 with self.subTest(file=name):
                     self.assertIs(step["continue-on-error"], True)
 
-    def test_shard_coverage_is_kept_one_day_and_its_absence_fails_the_coverage_job(self):
-        up = next(s for s in JOBS["test"]["steps"] if s.get("name") == "Upload this shard's coverage data")
-        self.assertEqual(up["with"]["retention-days"], 1)
-        self.assertNotIn("continue-on-error", up)  # a lost shard fails its own job: no gate reads the rest as complete
+    def test_every_upload_may_fail_because_it_is_only_a_diagnostic(self):
+        # airia-ci#227: with the quota hit, an upload that fails must not turn a consumer's check red.
+        for name, step in self.uploads():
+            with self.subTest(file=name, step=step.get("name") or step.get("id")):
+                self.assertIs(step["continue-on-error"], True)
+
+    def test_the_shards_data_goes_through_the_cache_never_an_artifact(self):
+        for job in JOBS.values():
+            for s in job.get("steps", []):
+                self.assertFalse(s.get("uses", "").startswith("actions/download-artifact@"), s)
+        save = next(s for s in JOBS["test"]["steps"] if s.get("uses", "").startswith("actions/cache/save@"))
+        self.assertEqual(save["with"]["key"], "coverage-${{ matrix.python || 'default' }}-${{ github.run_id }}-${{ matrix.shard }}-${{ github.run_attempt }}")
 
 
 class Steps(unittest.TestCase):
@@ -977,9 +987,23 @@ class Shards(unittest.TestCase):
         p = self.run_step(SHARDS="2", SHARD="1")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertTrue((self.r.tmp / "shard-cov").is_dir())
-        up = next(s for s in JOBS["test"]["steps"] if s.get("name") == "Upload this shard's coverage data")
-        self.assertEqual(up["with"]["path"], "${{ runner.temp }}/shard-cov/")
-        self.assertIs(up["with"]["include-hidden-files"], True, ".coverage.N is a hidden file")
+
+    def test_a_shard_stages_its_data_and_a_marker_for_the_cache_even_with_no_tests(self):
+        data = self.r.tmp / "shard-cov"
+        data.mkdir()
+        (data / ".coverage.2").write_text("x")
+        p = self.r.run(WORKFLOW, "Stage this shard's coverage data for the cache", HANDOFF="9/3.12/2/abc", SHARD="2")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        staged = self.r.tmp / ".airia-shard-cov"
+        self.assertEqual((staged / ".coverage.2").read_text(), "x", ".coverage.N is a hidden file")
+        self.assertEqual((staged / ".shard.2").read_text().strip(), "9/3.12/2/abc")
+        # A shard that wrote nothing still stages a non-empty directory, so its cache can be saved.
+        other = Runner(self)
+        p = other.run(WORKFLOW, "Stage this shard's coverage data for the cache", HANDOFF="9/3.12/4/abc", SHARD="4")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue((other.tmp / ".airia-shard-cov" / ".shard.4").is_file())
+        save = next(s for s in JOBS["test"]["steps"] if s.get("uses", "").startswith("actions/cache/save@"))
+        self.assertEqual(save["with"]["path"], ".airia-shard-cov")
 
     def test_a_records_run_runs_only_the_records_tests_with_no_floor_and_never_collects(self):
         p = self.run_step(SHARDS="1", SHARD="0", SCOPE="records", RECORDS_TESTS="-m records tests/stories")
@@ -1149,13 +1173,54 @@ exit 0
         self.assertEqual(p.returncode, 1)
         self.assertIn("::error title=No coverage data::", p.stdout)
 
-    def test_the_job_downloads_what_the_shards_upload(self):
-        up = next(s for s in JOBS["test"]["steps"] if s.get("name") == "Upload this shard's coverage data")
-        down = next(s for s in JOBS["coverage"]["steps"] if s.get("uses", "").startswith("actions/download-artifact@"))
-        self.assertEqual(up["with"]["name"], "coverage-${{ matrix.python || 'default' }}-${{ matrix.shard }}")
-        self.assertEqual(down["with"]["pattern"], "coverage-${{ matrix.python || 'default' }}-*")
-        self.assertIs(down["with"]["merge-multiple"], True)
-        self.assertEqual(down["with"]["path"], "${{ runner.temp }}/shard-cov")
+    def test_the_job_restores_every_shard_by_the_key_the_shards_save_under(self):
+        save = next(s for s in JOBS["test"]["steps"] if s.get("uses", "").startswith("actions/cache/save@"))
+        restores = [s for s in JOBS["coverage"]["steps"] if s.get("uses", "").startswith("actions/cache/restore@")]
+        self.assertEqual(len(restores), 8, "one per possible shard (the matrix goes to 8)")
+        for n, s in enumerate(restores, 1):
+            with self.subTest(shard=n):
+                self.assertEqual(s["if"], f"needs.changes.outputs.shards >= {n}")
+                self.assertEqual(s["with"]["path"], save["with"]["path"])
+                exact = save["with"]["key"].replace("${{ matrix.shard }}", str(n))
+                self.assertEqual(s["with"]["key"], exact)
+                # A re-run of only the failed jobs bumps run_attempt: fall back to this run's entry for the shard, the
+                # trailing `-` keeps shard 1 from matching shard 10.
+                self.assertEqual(s["with"]["restore-keys"].strip(),
+                                 f"coverage-${{{{ matrix.python || 'default' }}}}-${{{{ github.run_id }}}}-{n}-")
+
+    VERIFY = "Every shard handed over its data"
+
+    def verify(self, shards: int, present: dict[int, str], run_id="9", python="3.12", sha="abc"):
+        r = Runner(self)
+        staged = r.tmp / ".airia-shard-cov"
+        staged.mkdir()
+        for n, text in present.items():
+            (staged / f".shard.{n}").write_text(text + "\n")
+            (staged / f".coverage.{n}").write_text("x")
+        return r, r.run(WORKFLOW, self.VERIFY, SHARDS=str(shards), RUN_ID=run_id, PYTHON=python, SHA=sha)
+
+    def test_every_shard_present_moves_the_data_where_the_floor_step_reads_it(self):
+        r, p = self.verify(3, {n: f"9/3.12/{n}/abc" for n in (1, 2, 3)})
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue((r.tmp / "shard-cov" / ".coverage.3").is_file())
+
+    def test_a_missing_shard_fails_naming_it_and_hands_nothing_to_the_floor(self):
+        r, p = self.verify(4, {1: "9/3.12/1/abc", 2: "9/3.12/2/abc", 4: "9/3.12/4/abc"})
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("::error title=Missing shard data::shard(s) 3 of 4", p.stdout)
+        self.assertFalse((r.tmp / "shard-cov").exists())
+
+    def test_stale_data_from_another_run_python_or_commit_counts_as_missing(self):
+        for label, kwargs in (("run", {"run_id": "10"}), ("python", {"python": "3.13"}), ("commit", {"sha": "def"})):
+            with self.subTest(other=label):
+                _, p = self.verify(2, {1: "9/3.12/1/abc", 2: "9/3.12/2/abc"}, **kwargs)
+                self.assertEqual(p.returncode, 1)
+                self.assertIn("shard(s) 1 2 of 2", p.stdout)
+
+    def test_no_shard_at_all_names_all_of_them(self):
+        _, p = self.verify(2, {})
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("shard(s) 1 2 of 2", p.stdout)
 
 
 class ShardedGate(unittest.TestCase):
