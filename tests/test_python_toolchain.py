@@ -11,6 +11,9 @@ permission rule that merely names one are not; each tool runs at the locked
 version when the project locks it, else at the pin; gitleaks is refused unless
 its digest is the pinned one.
 
+The index: an `airia-*` package locked from any http(s) registry other than
+AIRIA's is refused, and before the sync can install it.
+
 The ruff floor: a project's ruff configuration (each one, nested ones too)
 must enable every rule the template's `select` enables; a narrower select or
 a global ignore of a floor rule is refused, a wider one is free, and only a
@@ -179,6 +182,63 @@ class Lock(unittest.TestCase):
     def test_a_pre_release_compares_by_its_release(self):
         self.assertEqual(tc.version("1.2.3rc1"), (1, 2, 3))
         self.assertLess(tc.version("0.9"), tc.version("0.17.0"))
+
+
+PRIVATE = "https://pypi.de.airia.systems/simple"
+PYPI = "https://pypi.org/simple"
+
+
+def sourced(name: str, source: str) -> str:
+    return f'\n[[package]]\nname = "{name}"\nversion = "1.0"\n' + (f"source = {{ {source} }}\n" if source else "")
+
+
+class Index(unittest.TestCase):
+    def problems(self, *packages: str) -> list[str]:
+        p = Project(Runner(self), lockfile=GOOD_LOCK + "".join(packages))
+        return tc.source_problems(p.root)
+
+    def test_an_airia_package_from_pypi_is_refused_with_the_package_registry_and_fix(self):
+        (reason,) = self.problems(sourced("airia-auth", f'registry = "{PYPI}"'))
+        for part in ("takes airia-auth from https://pypi.org/simple", "[[tool.uv.index]]", 'name = "airia"',
+                     f'url = "{PRIVATE}/"', "explicit = true", "[tool.uv.sources]",
+                     'airia-auth = { index = "airia" }', "direct dependency"):
+            self.assertIn(part, reason)
+        self.assertNotIn("\n", reason)  # one `::error` line each
+
+    def test_every_offender_and_spelling_is_reported(self):
+        found = self.problems(sourced("Airia_Data", f'registry = "{PYPI}"'),
+                              sourced("airia.iam", 'registry = "HTTPS://example.org/simple/"'),
+                              sourced("airia-query", 'registry = "http://pypi.de.airia.systems/simple/"'),
+                              sourced("airia-client", f'registry = "{PRIVATE}-other/"'))
+        self.assertEqual([r.split()[2] for r in found], ["airia-data", "airia-iam", "airia-query", "airia-client"])
+
+    def test_a_second_entry_of_a_package_is_read_too(self):
+        found = self.problems(sourced("airia-auth", f'registry = "{PRIVATE}/"'),
+                              sourced("airia-auth", f'registry = "{PYPI}"'))
+        self.assertEqual(len(found), 1)
+
+    def test_every_other_source_passes(self):
+        sources = (f'registry = "{PRIVATE}/"', f'registry = "{PRIVATE}"', 'registry = "../wheels"',
+                   'editable = "."', 'virtual = "."', 'path = "dist/x.whl"', 'directory = "x"',
+                   'git = "https://github.com/o/r?rev=main#abc"', 'url = "https://example.org/x.tar.gz"', "")
+        for source in sources:
+            with self.subTest(source=source):
+                self.assertEqual(self.problems(sourced("airia-auth", source)), [])
+
+    def test_other_packages_may_come_from_pypi(self):
+        self.assertEqual(self.problems(sourced("airiable", f'registry = "{PYPI}"'),
+                                       sourced("requests", f'registry = "{PYPI}"')), [])
+
+    def test_check_refuses_it(self):
+        p = Project(Runner(self), lockfile=GOOD_LOCK + sourced("airia-auth", f'registry = "{PYPI}"'))
+        with self.assertRaises(tc.Refused) as cm:
+            tc.check(PINS, {"TYPE_CHECKER": "pyright"}, p.root)
+        self.assertIn("takes airia-auth from", cm.exception.args[0])
+
+    def test_the_lock_is_checked_before_anything_is_installed_from_it(self):
+        names = [s.get("name") for s in yaml.safe_load(ACTION.read_text())["runs"]["steps"]]
+        self.assertLess(names.index("Check uv.lock and the workflows against the pins"),
+                        names.index("Install the locked project"))
 
 
 class Unpinned(unittest.TestCase):

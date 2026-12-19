@@ -23,6 +23,10 @@ the pin. The tools that must import the project (pytest, pytest-cov, coverage;
 mypy under mypy-strict; import-linter when it is configured) must be locked:
 they run inside the project's own environment, which uv.lock alone defines.
 
+The index. A package named `airia-*` may come from AIRIA's registry only, or
+from no http(s) registry at all (path, git, editable, virtual): uv.lock naming
+another one is refused, before the sync installs anything from it.
+
 The ruff floor. The `select` of templates/python/pyproject.toml is the
 floor: every rule it enables (as `ruff --show-settings` resolves it, at the
 ruff that runs) must be enabled by each of the project's ruff configurations.
@@ -88,6 +92,8 @@ STANDALONE = {"ruff": "ruff", "pyright": "pyright", "reuse": "reuse", "pip-audit
 # What `uv tool install` gets for a tool: pyright brings its own Node.js.
 SPEC = {"pyright": "pyright[nodejs]"}
 TOOLS_DIR = "airia-tools"
+# The only registry an `airia-*` package may be locked from: the same name on any other one is somebody else's.
+AIRIA_INDEX = "https://pypi.de.airia.systems/simple"
 # A tool env without a working interpreter here is stale: removed and installed fresh.
 ENV_PYTHON = "bin/python"
 TEMPLATE = HERE.parents[2] / "templates/python/pyproject.toml"
@@ -224,6 +230,22 @@ def lock_problems(pins: dict, lock: dict[str, str], checker: str, pyproject: dic
     return errors
 
 
+def source_problems(root: Path) -> list[str]:
+    """Every `airia-*` package uv.lock takes from an http(s) registry that is not AIRIA's own."""
+    errors = []
+    for package in tomllib.loads((root / "uv.lock").read_text()).get("package", []):
+        name = norm(package["name"])
+        registry = package.get("source", {}).get("registry", "")
+        if (name.startswith("airia-") and registry.lower().startswith(("http://", "https://"))
+                and registry.rstrip("/") != AIRIA_INDEX):
+            errors.append(f"uv.lock takes {name} from {registry}; airia-* packages resolve only from {AIRIA_INDEX}/: "
+                          f'in pyproject.toml add `[[tool.uv.index]]` with `name = "airia"`, `url = "{AIRIA_INDEX}/"`, '
+                          f'`explicit = true`, and `[tool.uv.sources]` `{name} = {{ index = "airia" }}` '
+                          "(a transitive airia-* package must be declared as a direct dependency for this), "
+                          "then run `uv lock`")
+    return errors
+
+
 # `uvx X`, `uv tool run X`, `pipx run X`: X runs at whatever was released last.
 RUNNERS = re.compile(r"(?:^|[\s;&|(])(uvx|uv\s+tool\s+run|pipx\s+run)\s+(.*)")
 VALUED = {"--from", "--with", "--python", "-p", "--index", "--index-url", "--extra-index-url", "--default-index",
@@ -297,6 +319,7 @@ def check(pins: dict, env: dict, root: Path) -> None:
     pyproject = tomllib.loads((root / "pyproject.toml").read_text()) if (root / "pyproject.toml").is_file() else {}
     try:
         errors = lock_problems(pins, locked(root), env.get("TYPE_CHECKER", ""), pyproject)
+        errors += source_problems(root)
     except Refused as exc:
         errors = list(exc.args)
     errors += workflow_problems(root)
