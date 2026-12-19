@@ -224,6 +224,7 @@ What the gate expects of the repository. It fails, and says what is missing, whe
 
 - `.python-version` is committed. Its Python must be one of `pins.toml`'s `[python] allowed`.
 - `uv.lock` is committed, and `uv sync --locked` works.
+- Every `airia-*` package in `uv.lock` that comes from a registry comes from `https://pypi.de.airia.systems/simple/`. Declare the index (`[[tool.uv.index]]` with `name = "airia"`, that `url`, `explicit = true`) and name each package under `[tool.uv.sources]` (`airia-x = { index = "airia" }`); a transitive one must be declared as a direct dependency for this. Path, git, editable and workspace sources are fine.
 - pytest, pytest-cov and coverage are in a dev group, at or above their pins (`uv add --dev pytest==<pin> pytest-cov==<pin> coverage==<pin>`). The same goes for mypy under `mypy-strict`, and for import-linter when `[tool.importlinter]` exists. They run inside your environment, at your locked versions.
 - pytest measures your package: `addopts = "--cov=<package>"` under `[tool.pytest.ini_options]`. With no coverage report, or with `--no-cov`, the test job fails, because there is no figure to hold to the floor.
 - The tree is `ruff format`ted, every file carries REUSE licence information, and every action in `.github/` is pinned to a commit (zizmor, with the standard policy; only `AIRIA-Systems-GmbH/airia-ci/*` follows a branch, `@main`).

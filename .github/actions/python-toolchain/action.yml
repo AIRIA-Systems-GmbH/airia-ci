@@ -15,9 +15,10 @@
 
 name: AIRIA Python toolchain
 description: >-
-  Provision uv and Python from `.python-version`, install the project with
-  `uv sync --locked`, refuse a uv.lock or workflow that undercuts the pinned
-  gate tools, and put those tools on PATH at the versions in pins.toml.
+  Provision uv and Python from `.python-version`, refuse a uv.lock or workflow
+  that undercuts the pinned gate tools (or a uv.lock that takes an airia-*
+  package from a foreign registry), install the project with `uv sync --locked`,
+  and put those tools on PATH at the versions in pins.toml.
 
 # Why: every repository installed its own linters, at its own versions, and an
 # unpinned `uv run --with ty` broke SiteBuilder overnight (airia-ci#37). The
@@ -146,6 +147,14 @@ runs:
           fi
         done
 
+    # Before the sync: a refused lock (an airia-* package from a foreign registry) is never installed.
+    - name: Check uv.lock and the workflows against the pins
+      shell: bash
+      env:
+        TYPE_CHECKER: ${{ inputs.type-checker }}
+        PYYAML: ${{ steps.standard.outputs.pyyaml }}
+      run: uv run --no-project --with "pyyaml==${PYYAML}" python3 "$GITHUB_ACTION_PATH/toolchain.py" check
+
     # A step of its own, before the sync: GITHUB_ENV reaches only the later steps.
     - name: Prepare the build of Rust sdists
       if: inputs.rust-sdist-build == 'true' && inputs.sync == 'true'
@@ -181,13 +190,6 @@ runs:
         # Checked above, and split here the same way. Empty adds no argument.
         read -ra args <<< "$(tr '\n' ' ' <<< "$UV_SYNC_ARGS")"
         uv sync --locked "${args[@]}"
-
-    - name: Check uv.lock and the workflows against the pins
-      shell: bash
-      env:
-        TYPE_CHECKER: ${{ inputs.type-checker }}
-        PYYAML: ${{ steps.standard.outputs.pyyaml }}
-      run: uv run --no-project --with "pyyaml==${PYYAML}" python3 "$GITHUB_ACTION_PATH/toolchain.py" check
 
     - name: Install the pinned tools
       shell: bash
