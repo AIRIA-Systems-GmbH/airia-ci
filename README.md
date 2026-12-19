@@ -99,6 +99,8 @@ The wider baseline is **paused until the AIRIA-DevTools wheel ships** (Andrea's 
 
 `scripts/findings.py --repo OWNER/NAME --pr N` lists the review findings nobody has answered: a Bot's PR review comment with the `airia-finding` marker, no reply to it and its thread not resolved (a person's comment that quotes the marker is ignored). It prints each as id, file and link, and exits 1 if any is left, 0 if none, 2 if a lookup failed. It runs no model; it is the check behind "every bot finding has a reply" (#73). The review itself may read the PR's earlier finding comments and their replies with `gh api repos/<repo>/pulls/<n>/comments`, the one `gh api` call its settings allow, and only when it runs on a `pull_request` event. [CLAUDE.md](CLAUDE.md) has the commands.
 
+`scripts/switch-ci-key.sh` points every repository's `ANTHROPIC_API_KEY` secret (the one the Claude review and respond jobs use) at one of two Console keys read from 1Password. A person runs it by hand (`--dry-run` first); nothing calls it, and 1Password asks for approval on each key read.
+
 ## Licence
 
 Apache-2.0. See `LICENSES/Apache-2.0.txt`.
