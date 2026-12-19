@@ -26,8 +26,8 @@ import urllib.parse
 # The fast-path marker's start: a pull_request run created earlier may have skipped tests without saying so.
 MARKER_SINCE = "2026-12-20T00:00:00Z"
 MARKER_PREFIX = "airia-ci-fast-path-"
-# Well inside the marker's 90-day artifact retention.
-MARKER_MAX_AGE = datetime.timedelta(days=30)
+# Inside the marker's 7-day artifact retention (airia-ci#223: short, so artifact storage drains).
+MARKER_MAX_AGE = datetime.timedelta(days=5)
 
 
 class ApiError(Exception):

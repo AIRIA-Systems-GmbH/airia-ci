@@ -119,4 +119,4 @@ runs:
       with:
         name: ${{ steps.name.outputs.artifact }}
         path: ${{ runner.temp }}/airia-ci-fast-path.txt
-        retention-days: 90
+        retention-days: 7

@@ -14,7 +14,7 @@ description: >-
 #
 # A FAST-PATH RUN IS NOT PROOF (airia-ci#204). The `changes` action and the Python gate
 # upload an artifact `airia-ci-fast-path-*` when they skip tests. A run with one, a run
-# created before the marker existed (`MARKER_SINCE` in tree_tested.py), or a run over 30
+# created before the marker existed (`MARKER_SINCE` in tree_tested.py), or a run over 5
 # days older than the merge is `false`. A lane whose own classifier skips tests without
 # these two is not seen.
 #

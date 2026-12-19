@@ -124,6 +124,16 @@ class TreeTested(unittest.TestCase):
         self.assertEqual(out["tested"], "false")
         self.assertIn("may have expired", out["reason"])
 
+    def test_the_age_cap_sits_inside_the_marker_retention(self):
+        """A marker the store has already deleted would read as 'no marker': a docs-only run counted as tested (airia-ci#223)."""
+        import re
+        script = (ROOT / ".github/actions/tree-tested/tree_tested.py").read_text()
+        cap = int(re.search(r"MARKER_MAX_AGE = datetime.timedelta\(days=(\d+)\)", script).group(1))
+        for path in (".github/workflows/reusable-python-gate.yml", ".github/actions/changes/action.yml"):
+            days = int(re.search(r"airia-ci-fast-path.txt\n\s+retention-days: (\d+)", (ROOT / path).read_text()).group(1))
+            with self.subTest(path=path):
+                self.assertLess(cap, days)
+
     def test_a_cut_or_unreadable_artifact_list_is_not_tested(self):
         for made in (artifacts("a", total=101), {"message": "Not Found"}):
             with self.subTest(made=made):
