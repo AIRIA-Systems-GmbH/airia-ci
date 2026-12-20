@@ -151,6 +151,7 @@ jobs:
       issues: write
       actions: read
       checks: read
+      statuses: write
     uses: {harness}/reusable-python-gate.yml@{tag}
     with:
       runner: '{runner}'

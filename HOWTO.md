@@ -329,7 +329,7 @@ jobs:
   ci:
     needs: [e2e]
     if: always()          # without it a red e2e skips the whole gate, and `ci / gate` never reports
-    permissions: { contents: read, pull-requests: write, issues: write, actions: read, checks: read }
+    permissions: { contents: read, pull-requests: write, issues: write, actions: read, checks: read, statuses: write }
     uses: AIRIA-Systems-GmbH/airia-ci/.github/workflows/reusable-python-gate.yml@main
     with:
       extra-jobs: ${{ toJSON(needs) }}
@@ -355,6 +355,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       pull-requests: read
+      statuses: write # posts the fast-path marker (a commit status); without it every run is a full run
     outputs:
       code: ${{ steps.changes.outputs.code }}
     steps:
@@ -395,7 +396,7 @@ A merge to the default branch usually produces a tree byte-identical to the pull
 jobs:
   tree:
     runs-on: ubuntu-24.04
-    permissions: { contents: read, pull-requests: read, actions: read }
+    permissions: { contents: read, pull-requests: read, actions: read, statuses: read }
     outputs:
       tested: ${{ steps.tree.outputs.tested }}
     steps:
@@ -410,12 +411,12 @@ jobs:
     # ... the heavy job, unchanged
 ```
 
-- **A docs-only or records-only run does not count** (airia-ci#204), so the push after such a merge runs everything. The `changes` action and the Python gate upload an artifact `airia-ci-fast-path-*` when they skip tests; `tree-tested` answers `'false'` for a run that has one, for a run created before 2026-12-20 (UTC, when the marker started) and for a merge over 5 days after its run (the marker is kept 7 days, airia-ci#223). A classifier of your own that skips tests on a pull request is not seen: upload an artifact whose name starts `airia-ci-fast-path-` when it does.
+- **A docs-only or records-only run does not count** (airia-ci#204), so the push after such a merge runs everything. The `changes` action and the Python gate post the commit status `airia-ci/fast-path` on the PR head when they skip tests (it was an artifact until the org's artifact quota made that upload fail, so the fast path never took effect); `tree-tested` answers `'false'` for a head that has it. Legacy artifact markers `airia-ci-fast-path-*` are still read for now: a run that has one, a run created before 2026-12-20 (UTC) and a merge over 5 days after its run (those were kept 7 days) give `'false'`. A classifier of your own that skips tests on a pull request is not seen: post a commit status with the context `airia-ci/fast-path` on the PR head when it does.
 - **Gate only the heavy jobs.** Security, REUSE and gitleaks keep running. With the `changes` action too, combine both conditions in one `if`.
 - **The required aggregate check must treat the skip as passing**, as it does a records-only skip: a gate job with `if: always()` that fails only on `failure` or `cancelled` results of its needs, never on `skipped`. A job that `needs` a skipped job is skipped too: give it `!cancelled() && needs.test.result != 'failure'`.
 - **The name must be this workflow's file**: the PR run is looked up with `GET /actions/workflows/<workflow>/runs?head_sha=…&event=pull_request&status=success`. A different workflow's green run never counts.
 - **What "already tested" means.** A `pull_request` run tests GitHub's merge ref (the head merged into the base as it was then), not the head commit alone. The rule compares the merged commit's tree with the head's tree and requires the green run of that head; it does not check that the base was unchanged since that run. When main moved after the last PR run and the final tree still equals the head tree, the tree shipped is the head's, which the run tested merged with an older base. Equal trees make this rare; a lane that wants the stricter reading requires its branch protection to demand an up-to-date branch. The weekly timing report reads the push runs of the `main` branch only.
-- Token needs `contents: read`, `pull-requests: read`, `actions: read`. The weekly timing report counts the push runs that retested a green tree, so the saving shows up there.
+- Token needs `contents: read`, `pull-requests: read`, `actions: read`, `statuses: read`. The weekly timing report counts the push runs that retested a green tree, so the saving shows up there.
 
 ## Write your review rules
 
