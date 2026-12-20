@@ -27,6 +27,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      statuses: write
     outputs:
       code: ${{ steps.changes.outputs.code }}
     steps:
