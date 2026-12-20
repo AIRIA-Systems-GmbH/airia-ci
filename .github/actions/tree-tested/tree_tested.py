@@ -6,9 +6,14 @@ Deterministic, no model: GitHub's own answers compared. Any doubt (no PR, other 
 API error) is `tested=false`: the caller then runs everything. An API error never yields `tested=true`.
 
 A green run that took a fast path tested only part of the tree (airia-ci#204). The `changes` action and the
-Python gate mark such a run with an artifact `airia-ci-fast-path-*`, so a run proves nothing when it has one,
-when its artifacts cannot all be listed, when it was created before the marker existed (MARKER_SINCE), or
-when the merge came so long after it that the marker may have expired (MARKER_MAX_AGE).
+Python gate mark such a run with a commit status `airia-ci/fast-path` on the PR head (an artifact marker hit
+the org's artifact quota, so it never took effect). A run proves nothing when its head carries that status, or
+when the statuses cannot all be listed.
+
+LEGACY. Runs from before the status marker carry an artifact `airia-ci-fast-path-*` instead, which is still
+read: a run proves nothing when it has one, when its artifacts cannot all be listed, when it was created before
+the marker existed (MARKER_SINCE), or when the merge came so long after it that the marker may have expired
+(MARKER_MAX_AGE). Delete the artifact reading once every run it could cover is older than the artifacts' 7 days.
 
 Env: EVENT, REPO, SHA, WORKFLOW, GH_TOKEN, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY.
 `decide` is also used by runners/ci-timing-report.py (with its own budgeted `get`).
@@ -26,6 +31,8 @@ import urllib.parse
 # The fast-path marker's start: a pull_request run created earlier may have skipped tests without saying so.
 MARKER_SINCE = "2026-12-20T00:00:00Z"
 MARKER_PREFIX = "airia-ci-fast-path-"
+# The marker that replaces it: a commit status on the PR head, posted by `changes` and the Python gate.
+STATUS_CONTEXT = "airia-ci/fast-path"
 # Inside the marker's 7-day artifact retention (airia-ci#223: short, so artifact storage drains).
 MARKER_MAX_AGE = datetime.timedelta(days=5)
 
@@ -62,6 +69,13 @@ def not_proof(get, repo: str, run: dict, merged_at: str) -> str:
         return f"was created {created}, before fast-path runs were marked ({MARKER_SINCE})"
     if timestamp(merged_at) - timestamp(created) > MARKER_MAX_AGE:
         return f"is over {MARKER_MAX_AGE.days} days older than the merge, so its fast-path marker may have expired"
+    combined = get(f"repos/{repo}/commits/{run['head_sha']}/status?per_page=100")
+    statuses = combined["statuses"]
+    if combined["total_count"] > len(statuses):
+        return "has more commit statuses than one page lists, so a fast-path marker cannot be ruled out"
+    if any(s["context"] == STATUS_CONTEXT for s in statuses):
+        return "took a fast path (docs or records only), so it did not test the whole tree"
+    # Legacy artifact marker (see the module docstring).
     listing = get(f"repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100")
     artifacts = listing["artifacts"]
     if listing["total_count"] > len(artifacts):

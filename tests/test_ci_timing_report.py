@@ -87,6 +87,8 @@ class FakeApi:
         repo = "/".join(parts[1:3])
         if parts[3] == "pulls":
             return self.pulls[int(parts[4])]
+        if parts[3] == "commits" and parts[-1] == "status":
+            return {"total_count": 0, "statuses": []}
         if parts[3] == "commits":
             if f"commit:{parts[4]}" not in self.pulls:
                 raise ctr.Fatal(f"gh api {path} failed (1): HTTP 502")

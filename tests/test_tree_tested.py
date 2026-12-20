@@ -36,6 +36,12 @@ def artifacts(*names, total=None):
     return {"total_count": len(names) if total is None else total, "artifacts": [{"name": n} for n in names]}
 
 
+def statuses(*contexts, total=None):
+    """The combined-status answer for the PR head: the latest status of each context."""
+    return {"total_count": len(contexts) if total is None else total,
+            "statuses": [{"context": c, "state": "success"} for c in contexts]}
+
+
 class TreeTested(unittest.TestCase):
     def check(self, rules, event="push"):
         r = Runner(self, rules)
@@ -43,8 +49,9 @@ class TreeTested(unittest.TestCase):
         self.assertEqual(p.returncode, 0, "the step reports `false`, it never fails the job: " + p.stderr)
         return r.outputs(), r.summary.read_text(), r.calls()
 
-    def rules(self, prs, main_tree=TREE, head_tree=TREE, runs=None, made=None):
+    def rules(self, prs, main_tree=TREE, head_tree=TREE, runs=None, made=None, marked=None):
         return [
+            (f"commits/{HEAD}/status", {"json": statuses("ci/other") if marked is None else marked}),
             ("actions/runs/77/artifacts", {"json": artifacts() if made is None else made}),
             (f"commits/{MAIN}/pulls", {"json": prs}),
             (f"git/commits/{MAIN}", {"json": commit(main_tree)}),
@@ -102,11 +109,37 @@ class TreeTested(unittest.TestCase):
         out, _, _ = self.check(self.rules([{"merged_at": "x", "merge_commit_sha": MAIN}]))
         self.assertEqual(out["tested"], "false")
 
-    def test_a_fast_path_pull_request_run_is_not_tested(self):
+    def test_a_head_with_the_fast_path_status_is_not_tested(self):
         # airia-ci#204: a docs- or records-only run skipped tests, so the push to main must run everything.
+        out, _, _ = self.check(self.rules([pr()], marked=statuses("ci/other", "airia-ci/fast-path")))
+        self.assertEqual(out["tested"], "false")
+        self.assertIn("took a fast path", out["reason"])
+
+    def test_the_fast_path_status_is_read_from_the_pr_head_commit(self):
+        _, _, calls = self.check(self.rules([pr()]))
+        self.assertTrue([c for c in calls if c["args"][-1].startswith(f"repos/o/r/commits/{HEAD}/status")])
+
+    def test_a_head_without_the_fast_path_status_is_tested(self):
+        for marked in (statuses(), statuses("ci/other", "airia-ci/fast-pathy")):
+            with self.subTest(marked=marked):
+                out, _, _ = self.check(self.rules([pr()], marked=marked))
+                self.assertEqual(out["tested"], "true")
+
+    def test_a_legacy_artifact_marker_is_still_read_so_the_transition_is_conservative(self):
         out, _, _ = self.check(self.rules([pr()], made=artifacts("coverage-default-1", "airia-ci-fast-path-12345")))
         self.assertEqual(out["tested"], "false")
         self.assertIn("took a fast path", out["reason"])
+
+    def test_an_unreadable_or_cut_status_list_is_not_tested(self):
+        for marked in (statuses("a", total=101), {"message": "Not Found"}, {"total_count": 0}, {"statuses": []}):
+            with self.subTest(marked=marked):
+                out, _, _ = self.check(self.rules([pr()], marked=marked))
+                self.assertEqual(out["tested"], "false")
+        rules = self.rules([pr()])
+        rules.insert(0, (f"commits/{HEAD}/status", {"stderr": "HTTP 502", "exit": 1}))
+        out, _, _ = self.check(rules)
+        self.assertEqual(out["tested"], "false")
+        self.assertIn("could not tell", out["reason"])
 
     def test_a_full_pull_request_run_with_other_artifacts_is_tested(self):
         out, _, _ = self.check(self.rules([pr()], made=artifacts("coverage-default-1")))
@@ -124,15 +157,20 @@ class TreeTested(unittest.TestCase):
         self.assertEqual(out["tested"], "false")
         self.assertIn("may have expired", out["reason"])
 
-    def test_the_age_cap_sits_inside_the_marker_retention(self):
-        """A marker the store has already deleted would read as 'no marker': a docs-only run counted as tested (airia-ci#223)."""
+    def test_the_age_cap_sits_inside_the_legacy_marker_retention(self):
+        """The legacy artifact markers were kept 7 days (airia-ci#223). One the store has already deleted would read as
+        'no marker': a docs-only run counted as tested."""
         import re
         script = (ROOT / ".github/actions/tree-tested/tree_tested.py").read_text()
         cap = int(re.search(r"MARKER_MAX_AGE = datetime.timedelta\(days=(\d+)\)", script).group(1))
+        self.assertLess(cap, 7)
+
+    def test_no_shipped_code_uploads_the_marker_as_an_artifact_any_more(self):
         for path in (".github/workflows/reusable-python-gate.yml", ".github/actions/changes/action.yml"):
-            days = int(re.search(r"airia-ci-fast-path.txt\n\s+retention-days: (\d+)", (ROOT / path).read_text()).group(1))
             with self.subTest(path=path):
-                self.assertLess(cap, days)
+                text = (ROOT / path).read_text()
+                self.assertNotIn("upload-artifact", text)
+                self.assertIn("airia-ci/fast-path", text)
 
     def test_a_cut_or_unreadable_artifact_list_is_not_tested(self):
         for made in (artifacts("a", total=101), {"message": "Not Found"}):

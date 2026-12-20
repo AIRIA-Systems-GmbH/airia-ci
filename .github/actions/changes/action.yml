@@ -21,9 +21,12 @@ description: >-
 # that is neither one of those files nor matches a list.
 #
 # A FAST-PATH RUN IS MARKED (airia-ci#204). When `scope` is not `all` the job
-# uploads the artifact `airia-ci-fast-path-*`, which tells `tree-tested` that
-# this run did not test the tree. No uploaded artifact, no fast path: the answer
-# is `all` unless the upload returned an artifact id.
+# posts the commit status `airia-ci/fast-path` on the PR head, which tells
+# `tree-tested` that this run did not test the tree. It is a status, not an
+# artifact, because artifact storage is capped org-wide and a full quota made
+# every docs-only PR fail the upload. No posted status, no fast path: the answer
+# is `all` unless the post succeeded. That needs `statuses: write` on the job;
+# a fork's or Dependabot's read-only token cannot post, so those PRs run in full.
 #
 # HOW A LANE USES IT. The caller's job `changes` runs this action; its heavy
 # jobs (test, lint, type-check) say `needs: changes` and
@@ -39,6 +42,7 @@ description: >-
 #     runs-on: ubuntu-24.04
 #     permissions:
 #       pull-requests: read
+#       statuses: write
 #     outputs:
 #       code: ${{ steps.changes.outputs.code }}
 #     steps:
@@ -81,10 +85,10 @@ inputs:
 outputs:
   scope:
     description: "`none` (every path skippable: skip the heavy jobs), `records` (only skippable and records paths: run the records tests only) or `all`. Anything unclear is `all`."
-    value: ${{ steps.marker.outputs.artifact-id == '' && 'all' || steps.classify.outputs.scope }}
+    value: ${{ steps.marker.outcome == 'success' && steps.classify.outputs.scope || 'all' }}
   code:
     description: "`false` only for a pull request whose every changed path is a `.md` file, an experiment event log or matches skip-paths; otherwise `true`."
-    value: ${{ steps.marker.outputs.artifact-id == '' && 'true' || steps.classify.outputs.code }}
+    value: ${{ steps.marker.outcome == 'success' && steps.classify.outputs.code || 'true' }}
 
 runs:
   using: composite
@@ -101,22 +105,18 @@ runs:
         RECORDS_PATHS: ${{ inputs.records-paths }}
         GH_TOKEN: ${{ inputs.github-token }}
       run: bash "$GITHUB_ACTION_PATH/changes.sh"
-    - name: Name the fast-path marker
-      id: name
-      if: steps.classify.outputs.scope != 'all'
-      shell: bash
-      env:
-        SCOPE: ${{ steps.classify.outputs.scope }}
-      run: |
-        # Unique per job, so two jobs of one run never collide on the artifact name.
-        echo "$SCOPE" > "$RUNNER_TEMP/airia-ci-fast-path.txt"
-        echo "artifact=airia-ci-fast-path-$RANDOM$RANDOM$RANDOM" >> "$GITHUB_OUTPUT"
     - name: Mark the run as a fast-path run
       id: marker
       if: steps.classify.outputs.scope != 'all'
       continue-on-error: true
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: ${{ steps.name.outputs.artifact }}
-        path: ${{ runner.temp }}/airia-ci-fast-path.txt
-        retention-days: 7
+      shell: bash
+      env:
+        REPO: ${{ github.repository }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        SCOPE: ${{ steps.classify.outputs.scope }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        # A commit status on the PR head: it needs no artifact storage and `tree-tested` reads it from a later push run.
+        gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" \
+          -f state=success -f context=airia-ci/fast-path \
+          -f description="Fast path ($SCOPE): this run did not test the whole tree"

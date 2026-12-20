@@ -199,29 +199,29 @@ class Shape(unittest.TestCase):
                                  if name in conditions else None)
                 self.assertNotIn("continue-on-error", job)
                 for s in job["steps"]:
-                    # The marker upload may fail: the outputs of `changes` then run everything.
+                    # The marker post may fail: the outputs of `changes` then run everything.
                     if s.get("name") != "Mark the run as a fast-path run":
                         self.assertNotIn("continue-on-error", s)
                     # The shard hand-off steps wait for `shards > 1` / their shard index: an absent shard fails the verify step.
                     if not s.get("uses", "").startswith("actions/checkout@") and s.get("name") not in (
                             "Test budget report", "Stage this shard's coverage data for the cache",
-                            "Hand this shard's coverage data to the coverage job", "Name the fast-path marker",
+                            "Hand this shard's coverage data to the coverage job",
                             "Mark the run as a fast-path run") and not s.get("uses", "").startswith("actions/cache/restore@"):
                         self.assertNotIn("if", s)
 
     def test_changes_reads_the_merge_commit_only_when_it_needs_to(self):
-        count, checkout, diff, name, upload = JOBS["changes"]["steps"]
+        count, checkout, diff, marker = JOBS["changes"]["steps"]
         # `.md` files are docs with no input set (airia-ci#124), so every pull request is read; nothing else is.
         self.assertEqual(checkout["if"], "github.event_name == 'pull_request'")
-        for step in (name, upload):
-            self.assertEqual(step["if"], f"steps.{diff['id']}.outputs.scope != 'all'")
-        self.assertIs(upload["continue-on-error"], True)
-        self.assertEqual(upload["with"]["name"], f"${{{{ steps.{name['id']}.outputs.artifact }}}}")
+        self.assertEqual(marker["if"], f"steps.{diff['id']}.outputs.scope != 'all'")
+        self.assertIs(marker["continue-on-error"], True)
+        self.assertEqual(marker["env"]["HEAD_SHA"], "${{ github.event.pull_request.head.sha }}")
+        self.assertEqual(JOBS["changes"]["permissions"], {"contents": "read", "statuses": "write"})
         self.assertEqual(checkout["with"], {"fetch-depth": 2, "persist-credentials": False})
         self.assertNotIn("ref", checkout["with"])  # the default on a pull request: refs/pull/N/merge
-        failed = f"steps.{upload['id']}.outputs.artifact-id == ''"
-        self.assertEqual(JOBS["changes"]["outputs"], {"code": f"${{{{ {failed} && 'true' || steps.{diff['id']}.outputs.code }}}}",
-                                                      "scope": f"${{{{ {failed} && 'all' || steps.{diff['id']}.outputs.scope }}}}",
+        posted = f"steps.{marker['id']}.outcome == 'success'"
+        self.assertEqual(JOBS["changes"]["outputs"], {"code": f"${{{{ {posted} && steps.{diff['id']}.outputs.code || 'true' }}}}",
+                                                      "scope": f"${{{{ {posted} && steps.{diff['id']}.outputs.scope || 'all' }}}}",
                                                       "shards": f"${{{{ steps.{count['id']}.outputs.shards }}}}",
                                                       "shard-matrix": f"${{{{ steps.{count['id']}.outputs.matrix }}}}"})
 
@@ -273,18 +273,14 @@ class ArtifactQuota(unittest.TestCase):
                     if step.get("uses", "").startswith("actions/upload-artifact@"):
                         yield path.name, step
 
-    def test_every_upload_sets_a_short_retention(self):
-        found = list(self.uploads())
-        self.assertTrue(found)
-        for name, step in found:
-            with self.subTest(file=name, step=step.get("name")):
-                self.assertLessEqual(step["with"]["retention-days"], 7)
+    def test_no_upload_is_left_in_the_reusable_workflows_and_actions(self):
+        # The only uploads were the fast-path markers, now commit statuses. A new upload must pass the two guards below.
+        self.assertEqual(list(self.uploads()), [])
 
-    def test_the_fast_path_marker_may_fail_because_a_missing_one_runs_everything(self):
+    def test_every_upload_sets_a_retention_of_one_to_three_days(self):
         for name, step in self.uploads():
-            if step.get("id") == "marker":
-                with self.subTest(file=name):
-                    self.assertIs(step["continue-on-error"], True)
+            with self.subTest(file=name, step=step.get("name")):
+                self.assertIn(step["with"]["retention-days"], (1, 2, 3))
 
     def test_every_upload_may_fail_because_it_is_only_a_diagnostic(self):
         # airia-ci#227: with the quota hit, an upload that fails must not turn a consumer's check red.
@@ -708,12 +704,20 @@ class Changes(unittest.TestCase):
                 self.assertIn("  docs/logo.svg", out)
                 self.assertNotIn("  README.md", out)
 
-    def test_a_fast_path_names_a_marker_artifact(self):
-        r = Runner(self)
-        p = r.run(WORKFLOW, "Name the fast-path marker", SCOPE="none")
+    def test_a_fast_path_posts_a_status_on_the_pr_head(self):
+        head = "b" * 40
+        r = Runner(self, [["statuses/" + head, {"json": {}}]])
+        p = r.run(WORKFLOW, "Mark the run as a fast-path run", REPO="o/r", HEAD_SHA=head, SCOPE="none")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertRegex(r.outputs()["artifact"], r"^airia-ci-fast-path-\d+$")
-        self.assertEqual((r.tmp / "airia-ci-fast-path.txt").read_text(), "none\n")
+        (args,) = [c["args"] for c in r.calls()]
+        self.assertEqual(args[:4], ["api", "-X", "POST", f"repos/o/r/statuses/{head}"])
+        self.assertIn("context=airia-ci/fast-path", args)
+        self.assertIn("state=success", args)
+
+    def test_a_status_that_cannot_be_posted_fails_the_step_so_the_outputs_run_everything(self):
+        r = Runner(self, [["statuses/", {"stderr": "HTTP 403", "exit": 1}]])
+        p = r.run(WORKFLOW, "Mark the run as a fast-path run", REPO="o/r", HEAD_SHA="b" * 40, SCOPE="none")
+        self.assertNotEqual(p.returncode, 0)
 
     def test_a_push_runs_everything(self):
         self.pr({"docs/guide.md": "g2"})

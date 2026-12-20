@@ -229,9 +229,9 @@ class Changes(unittest.TestCase):
         self.assertEqual(step["env"]["MODIFIED_SKIP_PATHS"], "${{ inputs.modified-skip-paths }}")
         outputs = yaml.safe_load(ACTION.read_text())["outputs"]
         # A fast path is published only with an uploaded marker; otherwise everything runs (airia-ci#204).
-        missing = "steps.marker.outputs.artifact-id == ''"
-        self.assertEqual(outputs["scope"]["value"], f"${{{{ {missing} && 'all' || steps.classify.outputs.scope }}}}")
-        self.assertEqual(outputs["code"]["value"], f"${{{{ {missing} && 'true' || steps.classify.outputs.code }}}}")
+        posted = "steps.marker.outcome == 'success'"
+        self.assertEqual(outputs["scope"]["value"], f"${{{{ {posted} && steps.classify.outputs.scope || 'all' }}}}")
+        self.assertEqual(outputs["code"]["value"], f"${{{{ {posted} && steps.classify.outputs.code || 'true' }}}}")
         self.assertEqual(step["env"]["GH_TOKEN"], "${{ inputs.github-token }}")
         self.assertEqual(yaml.safe_load(ACTION.read_text())["inputs"]["github-token"]["default"], "${{ github.token }}")
         r = Runner(self, [[FILES, {"json": listing("docs/a.md")}]])
@@ -239,19 +239,27 @@ class Changes(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(r.outputs()["code"], "false")
 
-    def test_a_fast_path_run_uploads_a_marker_and_a_full_run_does_not(self):
-        # tree-tested reads the artifact's name (airia-ci#204): without it a docs-only run would count as a tested tree.
-        _, name, upload = yaml.safe_load(ACTION.read_text())["runs"]["steps"]
-        for step in (name, upload):
-            self.assertEqual(step["if"], "steps.classify.outputs.scope != 'all'")
-        self.assertIs(upload["continue-on-error"], True)
-        self.assertRegex(upload["uses"], r"^actions/upload-artifact@[0-9a-f]{40}")
-        self.assertEqual(upload["with"]["name"], "${{ steps.name.outputs.artifact }}")
-        r = Runner(self)
-        p = r.run(ACTION, "Name the fast-path marker", SCOPE="records")
+    def test_a_fast_path_run_posts_a_status_on_the_pr_head_and_a_full_run_does_not(self):
+        # tree-tested reads the status (airia-ci#204): without it a docs-only run would count as a tested tree.
+        _, marker = yaml.safe_load(ACTION.read_text())["runs"]["steps"]
+        self.assertEqual(marker["if"], "steps.classify.outputs.scope != 'all'")
+        self.assertIs(marker["continue-on-error"], True)
+        self.assertEqual(marker["env"]["HEAD_SHA"], "${{ github.event.pull_request.head.sha }}")
+        self.assertEqual(marker["env"]["GH_TOKEN"], "${{ inputs.github-token }}")
+        r = Runner(self, [["statuses/" + "b" * 40, {"json": {}}]])
+        p = r.run(ACTION, "Mark the run as a fast-path run", REPO="o/r", HEAD_SHA="b" * 40, SCOPE="records")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertRegex(r.outputs()["artifact"], r"^airia-ci-fast-path-\d+$")
-        self.assertEqual((r.tmp / "airia-ci-fast-path.txt").read_text(), "records\n")
+        (args,) = [c["args"] for c in r.calls()]
+        self.assertEqual(args[:3], ["api", "-X", "POST"])
+        self.assertEqual(args[3], "repos/o/r/statuses/" + "b" * 40)
+        self.assertIn("context=airia-ci/fast-path", args)
+        self.assertIn("state=success", args)
+        self.assertTrue(any("records" in a for a in args))
+
+    def test_a_status_that_cannot_be_posted_fails_the_step_so_the_outputs_run_everything(self):
+        r = Runner(self, [["statuses/", {"stderr": "HTTP 403", "exit": 1}]])
+        p = r.run(ACTION, "Mark the run as a fast-path run", REPO="o/r", HEAD_SHA="b" * 40, SCOPE="none")
+        self.assertNotEqual(p.returncode, 0)
 
 
 if __name__ == "__main__":

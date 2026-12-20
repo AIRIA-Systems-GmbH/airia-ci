@@ -29,7 +29,7 @@ name: AIRIA Python gate (shared)
 #   permissions: {}
 #   jobs:
 #     ci:
-#       permissions: { contents: read, pull-requests: write, issues: write, actions: read, checks: read }
+#       permissions: { contents: read, pull-requests: write, issues: write, actions: read, checks: read, statuses: write }
 #       uses: AIRIA-Systems-GmbH/airia-ci/.github/workflows/reusable-python-gate.yml@main
 #       secrets:
 #         CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -361,10 +361,12 @@ jobs:
     runs-on: ${{ fromJSON(format((contains(inputs.runner, '"pool"') || contains(inputs.runner, '"thor"')) && vars.CI_POOL || inputs.runner, github.run_id)) }}
     permissions:
       contents: read
+      # Posts the fast-path marker, a commit status. The caller's job must grant it too.
+      statuses: write
     outputs:
-      # No uploaded marker, no fast path (airia-ci#204): without an artifact id everything runs.
-      code: ${{ steps.marker.outputs.artifact-id == '' && 'true' || steps.diff.outputs.code }}
-      scope: ${{ steps.marker.outputs.artifact-id == '' && 'all' || steps.diff.outputs.scope }}
+      # No posted marker, no fast path (airia-ci#204): unless the fast-path status was posted, everything runs.
+      code: ${{ steps.marker.outcome == 'success' && steps.diff.outputs.code || 'true' }}
+      scope: ${{ steps.marker.outcome == 'success' && steps.diff.outputs.scope || 'all' }}
       # How many shard jobs each Python has (1: the single, unsharded job) and their indexes, for the matrix.
       shards: ${{ steps.shards.outputs.shards }}
       shard-matrix: ${{ steps.shards.outputs.matrix }}
@@ -473,26 +475,22 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "scope=$scope" >> "$GITHUB_OUTPUT"
           echo "code changed: $code (scope: $scope)" >> "$GITHUB_STEP_SUMMARY"
-      - name: Name the fast-path marker
-        id: marker-name
-        if: steps.diff.outputs.scope != 'all'
-        timeout-minutes: 5
-        env:
-          SCOPE: ${{ steps.diff.outputs.scope }}
-        run: |
-          # Tells `tree-tested` this run did not test the tree (airia-ci#204). Unique, so two calls in one run never collide.
-          echo "$SCOPE" > "$RUNNER_TEMP/airia-ci-fast-path.txt"
-          echo "artifact=airia-ci-fast-path-$RANDOM$RANDOM$RANDOM" >> "$GITHUB_OUTPUT"
       - name: Mark the run as a fast-path run
         id: marker
         if: steps.diff.outputs.scope != 'all'
         timeout-minutes: 5
         continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ steps.marker-name.outputs.artifact }}
-          path: ${{ runner.temp }}/airia-ci-fast-path.txt
-          retention-days: 7
+        env:
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SCOPE: ${{ steps.diff.outputs.scope }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Tells `tree-tested` this run did not test the tree (airia-ci#204): a commit status on the PR head, which needs
+          # no artifact storage. If the post fails, the outputs below run everything.
+          gh api -X POST "repos/$REPO/statuses/$HEAD_SHA" \
+            -f state=success -f context=airia-ci/fast-path \
+            -f description="Fast path ($SCOPE): this run did not test the whole tree"
 
   lint:
     needs: [changes]
