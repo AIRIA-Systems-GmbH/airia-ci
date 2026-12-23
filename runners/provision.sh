@@ -12,7 +12,7 @@ apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
   ca-certificates curl git jq sudo gnupg lsb-release \
   build-essential pkg-config libssl-dev \
-  python3 python3-venv unzip zstd rsync postgresql-client >/dev/null
+  python3 python3-venv unzip zstd rsync postgresql-client lsof >/dev/null
 
 echo "=== docker (needed for GH Actions services:/container: jobs) ==="
 if ! command -v docker >/dev/null 2>&1; then
