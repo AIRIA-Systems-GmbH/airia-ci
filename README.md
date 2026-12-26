@@ -48,7 +48,7 @@ It writes whichever of these are missing: the `@claude` caller; the merge gate, 
 The call contract is the header of `reusable-claude-review.yml`; read it before wiring a repository by hand. In short, the caller:
 
 - adds a last job with `needs:` set to every gate job, `if: always() && …`, and `uses: AIRIA-Systems-GmbH/airia-ci/.github/workflows/reusable-claude-review.yml@main`;
-- has its own `CLAUDE_CODE_OAUTH_TOKEN` secret, which it passes to that job (this repository's own secret serves only its self-review and `@claude`); it may also pass the optional `CLAUDE_CODE_OAUTH_TOKEN_FALLBACK` secret, and a caller that does not pass it behaves as before. Only these OAuth tokens authenticate (airia-ci#143): AIRIA-Systems-GmbH repositories use a token from the agile42 Claude subscription, `tumma72/*` repositories one from tumma72's. `ANTHROPIC_API_KEY` is accepted for compatibility and ignored;
+- has its own `CLAUDE_CODE_OAUTH_TOKEN` secret, which it passes to that job (this repository's own secret serves only its self-review and `@claude`); it may also pass the optional `CLAUDE_CODE_OAUTH_TOKEN_FALLBACK` secret, and a caller that does not pass it behaves as before. It may also pass up to three Console API keys, `ANTHROPIC_API_KEY_1` to `_3`, which the review tries first, in the caller's order (airia-ci#142; [HOWTO.md](HOWTO.md) says when the next one is tried and how to read a review's cost). `ANTHROPIC_API_KEY` without a number is accepted and unused;
 - runs on self-hosted runners labelled `[self-hosted, linux, x64, pool]`, unless it passes `runner:` (the `runs-on` labels as a JSON array, e.g. `'["ubuntu-24.04"]'`, which a public repository or one outside AIRIA-Systems-GmbH must pass);
 - optionally has `.github/actions/claude-toolchain/action.yml`, to provision its toolchain, and `.github/claude-review.md`, for its own review rules.
 
@@ -99,7 +99,7 @@ The wider baseline is **paused until the AIRIA-DevTools wheel ships** (Andrea's 
 
 `scripts/findings.py --repo OWNER/NAME --pr N` lists the review findings nobody has answered: a Bot's PR review comment with the `airia-finding` marker, no reply to it and its thread not resolved (a person's comment that quotes the marker is ignored). It prints each as id, file and link, and exits 1 if any is left, 0 if none, 2 if a lookup failed. It runs no model; it is the check behind "every bot finding has a reply" (#73). The review itself may read the PR's earlier finding comments and their replies with `gh api repos/<repo>/pulls/<n>/comments`, the one `gh api` call its settings allow, and only when it runs on a `pull_request` event. [CLAUDE.md](CLAUDE.md) has the commands.
 
-`scripts/switch-ci-key.sh` points every repository's `ANTHROPIC_API_KEY` secret (the one the Claude review and respond jobs use) at one of two Console keys read from 1Password. A person runs it by hand (`--dry-run` first); nothing calls it, and 1Password asks for approval on each key read.
+`scripts/switch-ci-key.sh` points every repository's `ANTHROPIC_API_KEY` secret at a Console key read from 1Password. The review uses that secret only where the caller passes it in a numbered place (`ANTHROPIC_API_KEY_1: ${{ secrets.ANTHROPIC_API_KEY }}`), and `@claude` does not use it. A person runs it by hand (`--dry-run` first); nothing calls it, and 1Password asks for approval on each key read.
 
 ## Licence
 
