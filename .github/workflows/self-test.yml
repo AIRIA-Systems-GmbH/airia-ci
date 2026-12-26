@@ -214,4 +214,8 @@ jobs:
       pr-number: ${{ github.event.pull_request.number }}
       runner: '["ubuntu-24.04"]'
     secrets:
+      # Tried in this order, then the login token; a secret that does not exist is skipped.
+      ANTHROPIC_API_KEY_1: ${{ secrets.ANTHROPIC_API_KEY }}
+      ANTHROPIC_API_KEY_2: ${{ secrets.ANTHROPIC_API_KEY_2 }}
+      ANTHROPIC_API_KEY_3: ${{ secrets.ANTHROPIC_API_KEY_3 }}
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
