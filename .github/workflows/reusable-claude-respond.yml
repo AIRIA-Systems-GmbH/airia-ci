@@ -34,8 +34,9 @@ name: Claude (shared @claude responder)
 #       secrets:
 #         CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 #
-# The responder authenticates only with CLAUDE_CODE_OAUTH_TOKEN (airia-ci#143). ANTHROPIC_API_KEY
-# is declared so a caller that still passes it is accepted, and it is ignored: it reaches no step.
+# The responder runs on CLAUDE_CODE_OAUTH_TOKEN alone. The automatic review's API keys
+# (airia-ci#142) need a direct `claude -p` call, and this job needs what claude-code-action does.
+# ANTHROPIC_API_KEY is declared so a caller that passes it is accepted, and it is ignored here.
 #
 # WHO MAY START IT. Someone with WRITE or ADMIN access, checked twice, both
 # here and not in the caller. The job's `if:` is the cheap filter: an `@claude`
@@ -143,7 +144,7 @@ on:
         type: string
         default: ""
     secrets:
-      # Accepted for compatibility and ignored (airia-ci#143).
+      # Accepted for compatibility and ignored.
       ANTHROPIC_API_KEY:
         required: false
       # Not required here, so a caller without it gets the titled No Claude credential error.

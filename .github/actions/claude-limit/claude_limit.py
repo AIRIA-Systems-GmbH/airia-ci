@@ -11,9 +11,10 @@ EXECUTION_FILE and, when the run hit a limit (or has the zero-usage signature of
 a titled `::error::` annotation and exits 0: the step that ran Claude has already failed, and this one only says
 why. A generic failure prints nothing.
 
-`decide` (airia-ci#139) writes `retry` and `primary-reset` only when FALLBACK_TOKEN is non-empty and the run hit a
-limit, and never prints the token. `both` names both reset times and exits 1 when the fallback run hit a limit too;
-a run that answered prints nothing and exits 0.
+`decide` (airia-ci#139) writes `retry` and `primary-reset` only when FALLBACK_TOKEN is non-empty and the run's
+credential was refused (a limit, no credit left, or the login; airia-ci#142), and never prints the token. `both` names
+both reset times and exits 1 when the fallback run hit a limit too; a run that answered exits 0. Both print the
+run's cost line when CREDENTIAL names the secret it ran on.
 """
 
 from __future__ import annotations
@@ -29,6 +30,14 @@ from datetime import UTC, datetime
 # "limit reached" counts only qualified (a context or budget limit is another failure) or in the epoch form.
 LIMIT = re.compile(r"\b(?:usage|rate|5-hour|five-hour|session|weekly)[ _-]limit|\blimit reached\|\d{9,11}\b"
                    r"|hit your limit|\blimit (?:will )?resets?\b", re.IGNORECASE)
+# The credential's other refusals: no credit or budget left, or a login the API does not accept (401, 403). A 403 from a
+# proxy ("Request blocked before it reached Anthropic's API") is not one: another credential would meet it too.
+REFUSED = re.compile(r"credit balance (?:is )?too low|spend limit|hit your [\w'\u2019 ]{1,40}limit"
+                     r"|invalid (?:x-)?api[ -]key|invalid authentication credentials|failed to authenticate"
+                     r"|\bAPI Error: 40[13]\b|oauth (?:token|session) (?:has )?(?:been )?(?:revoked|expired)|not logged in"
+                     r"|organization has been disabled|disabled organization|does not have access to claude"
+                     r"|\b(?:authentication_failed|authentication_error|oauth_org_not_allowed|account_on_hold|billing_error)\b",
+                     re.IGNORECASE)
 EPOCH = re.compile(r"limit reached\|(\d{9,11})\b", re.IGNORECASE)
 # Only a time after "resets"/"reset at" is ever printed, never the text around it (#113): "3pm", "15:00:00Z",
 # "2026-11-01 15:00", "Oct 6, 1pm", "Monday 3pm" or "in 2 hours", then an optional " UTC" or an IANA zone in
@@ -47,6 +56,7 @@ RETRY = "comment `@claude` again after the limit resets."
 # CLAUDE_CODE_OAUTH_TOKEN secret is not what to chase (Portfolio-Dashboard run 42495279385 cost an hour of that).
 TOKEN_OK = "The CLAUDE_CODE_OAUTH_TOKEN authenticated, so this is not a secrets problem."
 NO_RESET = "no reset time"
+NOT_A_LIMIT = "none, its login was refused or its credit is used up"
 
 
 def last_result(msgs: list) -> dict:
@@ -169,24 +179,60 @@ def limited(msgs: list) -> bool:
     return limit_notice(msgs) or (bool(last_result(msgs).get("is_error")) and hit_limit(msgs))
 
 
+def refused(msgs: list) -> bool:
+    """Did the run fail because of its credential, so that another one is worth trying? A run that failed for any
+    other reason, and a review that only writes about credit or a 401, is not run again."""
+    return limited(msgs) or ((bool(last_result(msgs).get("is_error")) or unpaid(msgs))
+                             and any(REFUSED.search(t) for t in failure_texts(msgs)))
+
+
+def outcome(msgs: list) -> str:
+    """`refused` (the credential), `answered` (a final message to post) or `failed` (anything else)."""
+    if refused(msgs):
+        return "refused"
+    result = last_result(msgs)
+    return "answered" if not result.get("is_error") and str(result.get("result") or "").strip() else "failed"
+
+
+def cost_line(msgs: list, credential: str) -> str:
+    """The one line per attempt a script can add up per credential and month; its form is fixed (HOWTO.md).
+
+    For an API key the cost is what the key's credit pays; for an OAuth token it is the CLI's estimate, which the
+    subscription covers. It names the secret, never a value.
+    """
+    cost = last_result(msgs).get("total_cost_usd")
+    usd = f"{cost:.6f}" if isinstance(cost, (int, float)) else "unknown"
+    return (f"claude-cost: month={datetime.now(UTC):%Y-%m} credential={credential} outcome={outcome(msgs)} usd={usd} "
+            f"repo={os.environ.get('GITHUB_REPOSITORY')} run={os.environ.get('GITHUB_RUN_ID')}")
+
+
+def say_cost(msgs: list) -> None:
+    if msgs and os.environ.get("CREDENTIAL"):
+        print(cost_line(msgs, os.environ["CREDENTIAL"]))
+
+
 def decide() -> int:
-    """Set retry only when a fallback token is present and this run hit a limit. Never print the token."""
-    if not os.environ.get("FALLBACK_TOKEN"):
-        return 0
+    """Set retry only when a fallback token is present and this run's credential was refused. Never print the token."""
     msgs = load(os.environ["EXECUTION_FILE"])
-    if not limited(msgs):
+    say_cost(msgs)
+    if not os.environ.get("FALLBACK_TOKEN") or not refused(msgs):
         return 0
     with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
-        fh.write(f"retry=true\nprimary-reset={reset_phrase(msgs)}\n")
+        fh.write(f"retry=true\nprimary-reset={reset_phrase(msgs) if limited(msgs) else NOT_A_LIMIT}\n")
     return 0
 
 
 def both() -> int:
     """One titled error when the fallback run is at its limit too, naming both reset times. Nothing is posted."""
     msgs = load(os.environ["EXECUTION_FILE"])
+    say_cost(msgs)
     if not limited(msgs):
         return 0
     primary = os.environ.get("PRIMARY_RESET") or NO_RESET
+    if primary == NOT_A_LIMIT:
+        print("::error title=Claude usage limit::The fallback account is at its limit and the primary one did not answer. "
+              f"Primary reset: {primary}. Fallback reset: {reset_phrase(msgs)}.")
+        return 1
     print("::error title=Claude usage limit::Both accounts are at their limit. "
           f"Primary reset: {primary}. Fallback reset: {reset_phrase(msgs)}. {TOKEN_OK}")
     return 1

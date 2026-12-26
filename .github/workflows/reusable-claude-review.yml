@@ -33,13 +33,21 @@ name: Claude Code Review (shared)
 #       pr-number: ${{ github.event.pull_request.number }}
 #       extra-allow: |          # optional: this repo's own gates, if not covered
 #         Bash(cargo test:*)
-#     secrets:
+#     secrets:                  # each one optional, tried in this order
+#       ANTHROPIC_API_KEY_1: ${{ secrets.ANTHROPIC_API_KEY_1 }}
+#       ANTHROPIC_API_KEY_2: ${{ secrets.ANTHROPIC_API_KEY_2 }}
+#       ANTHROPIC_API_KEY_3: ${{ secrets.ANTHROPIC_API_KEY_3 }}
 #       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 #       CLAUDE_CODE_OAUTH_TOKEN_FALLBACK: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}
 #
-# Omitting CLAUDE_CODE_OAUTH_TOKEN_FALLBACK leaves one run on the primary token, as before.
-# The review authenticates only with the OAuth tokens (airia-ci#143). ANTHROPIC_API_KEY is
-# declared so a caller that still passes it is accepted, and it is ignored: it reaches no step.
+# WHICH CREDENTIAL (airia-ci#142). The API keys come first, in the caller's order: the caller
+# decides which of its secrets fills ANTHROPIC_API_KEY_1, _2 and _3. API credit can exclude
+# runs of claude-code-action, so a key's attempt calls `claude -p` (claude_direct.py in the
+# claude-limit action). Then the OAuth tokens, on claude-code-action. The next one is tried
+# only when the credential was refused: credit used up, usage limit, or login (401/403). An
+# empty one is skipped. ANTHROPIC_API_KEY without a number stays declared, so a caller that
+# passes it is accepted, and unused, so nobody starts paying with a key by a merge here; to
+# use it, a caller writes `ANTHROPIC_API_KEY_1: ${{ secrets.ANTHROPIC_API_KEY }}`.
 # `always()` because a bare `needs:` reports this job SKIPPED the moment any gate
 # reds, and a skipped review is invisible: with it the job runs, holds the review
 # and fails with the gate named (see ONLY WHEN EVERY OTHER GATE IS GREEN below). The
@@ -224,7 +232,15 @@ on:
         type: string
         default: ""
     secrets:
-      # Accepted for compatibility and ignored (airia-ci#143).
+      # Console API keys, tried first and in this order; the caller decides which of its
+      # secrets fills which place (airia-ci#142). Each is optional and an empty one is skipped.
+      ANTHROPIC_API_KEY_1:
+        required: false
+      ANTHROPIC_API_KEY_2:
+        required: false
+      ANTHROPIC_API_KEY_3:
+        required: false
+      # Accepted for compatibility and ignored: a key counts only in a numbered place.
       ANTHROPIC_API_KEY:
         required: false
       # Not required here, so a caller without it gets the titled No Claude credential error.
@@ -243,8 +259,8 @@ jobs:
       issues: write # `gh pr comment` goes through the issues API
       actions: read # read the calling run's job results and logs
       checks: read # a cancelled job's annotations: did it hit its timeout-minutes?
-    # One prompt for both Claude runs (airia-ci#139): the job env holds it once,
-    # and the primary and the fallback step read it, so neither copies the other.
+    # One prompt for every Claude run (airia-ci#139): the job env holds it once,
+    # and each run's step reads it, so none copies another.
     env:
       REVIEW_PROMPT: |
         REPO: ${{ github.repository }}
@@ -447,12 +463,15 @@ jobs:
       # validation failed" and the post step's advice to retry with `@claude`,
       # which cannot help (ParlAIment #2, AIRIA-SiteBuilder #10, 2026-09-26).
       - name: Require the Claude credential
+        id: credential
         if: steps.once.outputs.review == 'true'
         env:
-          HAS_CLAUDE_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+          HAS_API_KEY: ${{ (secrets.ANTHROPIC_API_KEY_1 || secrets.ANTHROPIC_API_KEY_2 || secrets.ANTHROPIC_API_KEY_3) != '' }}
+          HAS_CLAUDE_TOKEN: ${{ (secrets.CLAUDE_CODE_OAUTH_TOKEN || secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK) != '' }}
         run: |
-          if [ "${HAS_CLAUDE_TOKEN}" != "true" ]; then
-            echo "::error title=No Claude credential::CLAUDE_CODE_OAUTH_TOKEN is empty: ${GITHUB_REPOSITORY} has no such secret, or the caller does not pass it. Set it with 'gh secret set CLAUDE_CODE_OAUTH_TOKEN -R ${GITHUB_REPOSITORY}'; an @claude retry cannot succeed until then."
+          echo "api-keys=${HAS_API_KEY}" >> "$GITHUB_OUTPUT"
+          if [ "${HAS_API_KEY}" != "true" ] && [ "${HAS_CLAUDE_TOKEN}" != "true" ]; then
+            echo "::error title=No Claude credential::CLAUDE_CODE_OAUTH_TOKEN is empty, and so is every other credential of the review: ${GITHUB_REPOSITORY} has no such secret, or the caller does not pass it. Set it with 'gh secret set CLAUDE_CODE_OAUTH_TOKEN -R ${GITHUB_REPOSITORY}'; an @claude retry cannot succeed until then."
             exit 1
           fi
 
@@ -576,14 +595,32 @@ jobs:
           extra-allow: ${{ inputs.extra-allow }}
           extra-deny: ${{ inputs.extra-deny }}
 
+      # First, the API keys (see WHICH CREDENTIAL above). `settled` means one of them
+      # answered, or failed for a reason no other credential would cure.
+      - name: Run Claude Code Review on the API keys
+        id: api-keys
+        if: steps.once.outputs.review == 'true' && steps.credential.outputs.api-keys == 'true'
+        uses: AIRIA-Systems-GmbH/airia-ci/.github/actions/claude-limit@main
+        with:
+          mode: api-keys
+          anthropic-api-key-1: ${{ secrets.ANTHROPIC_API_KEY_1 }}
+          anthropic-api-key-2: ${{ secrets.ANTHROPIC_API_KEY_2 }}
+          anthropic-api-key-3: ${{ secrets.ANTHROPIC_API_KEY_3 }}
+          oauth: ${{ (secrets.CLAUDE_CODE_OAUTH_TOKEN || secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK) != '' }}
+          claude-path: ${{ steps.claude-cli.outputs.path }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          settings: ${{ steps.settings.outputs.path }}
+          prompt: ${{ env.REVIEW_PROMPT }}
+
+      # The fallback token takes this place when it is the only OAuth token passed.
       - name: Run Claude Code Review
         id: claude-review
-        if: steps.once.outputs.review == 'true'
+        if: steps.once.outputs.review == 'true' && steps.api-keys.outputs.settled != 'true'
         continue-on-error: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK != '' }}
         uses: anthropics/claude-code-action@v1
         with:
           path_to_claude_code_executable: ${{ steps.claude-cli.outputs.path }}
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           settings: ${{ steps.settings.outputs.path }}
           prompt: ${{ env.REVIEW_PROMPT }}
@@ -594,7 +631,8 @@ jobs:
         uses: AIRIA-Systems-GmbH/airia-ci/.github/actions/claude-limit@main
         with:
           execution-file: ${{ steps.claude-review.outputs.execution_file }}
-          fallback-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}
+          fallback-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN && secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}
+          credential: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' && 'CLAUDE_CODE_OAUTH_TOKEN' || 'CLAUDE_CODE_OAUTH_TOKEN_FALLBACK' }}
           mode: decide
 
       - name: Run Claude Code Review on the fallback token
@@ -615,6 +653,7 @@ jobs:
         with:
           execution-file: ${{ steps.claude-review-fallback.outputs.execution_file }}
           primary-reset: ${{ steps.fallback.outputs.primary-reset }}
+          credential: CLAUDE_CODE_OAUTH_TOKEN_FALLBACK
           mode: both
 
       # The workflow posts, not the model. Asked to finish with `gh pr comment`,
@@ -623,13 +662,13 @@ jobs:
       # while AIRIA-framework PR #734 posted fine. The final message is the one
       # thing every successful run produces, so that is what gets posted.
       - name: Post the review
-        if: always() && steps.once.outputs.review == 'true' && steps.claude-review.outcome != 'skipped' && steps.both-limits.outcome != 'failure'
+        if: always() && steps.once.outputs.review == 'true' && (steps.api-keys.outputs.settled == 'true' || steps.claude-review.outcome != 'skipped') && steps.both-limits.outcome != 'failure'
         uses: AIRIA-Systems-GmbH/airia-ci/.github/actions/review-post@main
         with:
           pr: ${{ inputs.pr-number }}
-          execution-file: ${{ steps.fallback.outputs.retry == 'true' && steps.claude-review-fallback.outputs.execution_file || steps.claude-review.outputs.execution_file }}
+          execution-file: ${{ steps.api-keys.outputs.settled == 'true' && steps.api-keys.outputs.execution-file || steps.fallback.outputs.retry == 'true' && steps.claude-review-fallback.outputs.execution_file || steps.claude-review.outputs.execution_file }}
           run-id: ${{ github.run_id }}
           run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          claude-version: ${{ steps.claude-cli.outputs.version }}
+          claude-version: ${{ steps.api-keys.outputs.claude-version || steps.claude-cli.outputs.version }}
           head-sha: ${{ github.event.pull_request.head.sha }}
           github-token: ${{ secrets.GITHUB_TOKEN }}

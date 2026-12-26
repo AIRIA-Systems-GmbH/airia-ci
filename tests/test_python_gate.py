@@ -240,6 +240,7 @@ class Shape(unittest.TestCase):
         self.assertEqual(review["needs"], ["gate"])
         self.assertTrue(review["if"].startswith("always() && github.event_name == 'pull_request'"))
         self.assertEqual(review["secrets"], {
+            **{f"ANTHROPIC_API_KEY{place}": f"${{{{ secrets.ANTHROPIC_API_KEY{place} }}}}" for place in ("_1", "_2", "_3")},
             "CLAUDE_CODE_OAUTH_TOKEN": "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}",
             "CLAUDE_CODE_OAUTH_TOKEN_FALLBACK": "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}",
         })
