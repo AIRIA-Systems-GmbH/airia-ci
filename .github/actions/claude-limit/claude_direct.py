@@ -6,10 +6,11 @@ API credit can exclude runs started by claude-code-action, so this does what tha
 checks who started the run, installs the CLI when the runner has none, takes the checkout's Claude configuration from
 the base branch, and writes the run's messages as an execution file.
 
-The key (API_KEY) is taken out of this process's environment first and goes into the environment of `claude` only.
-It is masked in everything written or printed. Outputs: `settled=true` when the run answered, or failed for a reason
-another credential would not cure; `execution-file`; `claude-version`. Nothing is set when the credential was refused
-or not used, so the next one is tried.
+The key (API_KEY) is taken out of this process's environment first and goes into the environment of `claude` only,
+whose commands inherit it. It is masked in everything written or printed. Outputs: `settled=true` when the run answered,
+or failed after the model had answered (a review is never paid twice); `execution-file`; `claude-version`. Nothing is
+set when the credential was refused or not used, or the run ended before any model answer (Claude Code could not start),
+so the next one is tried.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from claude_limit import cost_line, last_result, outcome  # noqa: E402
+from claude_limit import cost_line, failure_texts, last_result, outcome  # noqa: E402
 
 # What Claude Code loads from a checkout, and claude-code-action v1 therefore takes from the base branch: a PR's own
 # hooks, `env` block, `apiKeyHelper` or MCP servers could otherwise read the key or send it elsewhere.
@@ -120,8 +121,11 @@ def environment(key: str, work: Path) -> dict[str, str]:
             "ANTHROPIC_BASE_URL": "https://api.anthropic.com",
             # Not the runner's ~/.claude: an earlier job on a persistent runner could have left settings there.
             "CLAUDE_CONFIG_DIR": str(work / "config"),
-            # The commands Claude runs execute the PR's code: they do not inherit the key.
-            "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1",
+            # Off: with "1" Claude Code does not start on a runner without bubblewrap. It means that the commands Claude
+            # runs can read the key, as they can read the login token under claude-code-action, which turns this on only
+            # for `allowed_non_write_users` (not used here): only a person with write access can start the run. Said
+            # rather than left out, so that a file in the checkout cannot decide it.
+            "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "0",
             "DISABLE_AUTOUPDATER": "1",
             "GITHUB_TOKEN": os.environ["GH_TOKEN"]}
 
@@ -138,19 +142,31 @@ def messages(stdout: str) -> list[dict]:
     return found
 
 
+def print_error(text: str) -> None:
+    for line in text.splitlines()[-10:]:
+        print("claude: " + line.replace("##[", "# ["))
+
+
 def review(claude: str, key: str, work: Path) -> list[dict]:
     """Run the review and return its messages, the key masked. The model's text is never printed."""
     command = [claude, "-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence",
                "--model", os.environ["MODEL"], "--settings", os.environ["SETTINGS"]]
-    p = subprocess.run(command, input=os.environ["PROMPT"], env=environment(key, work), capture_output=True, text=True,
-                       errors="replace")
+    try:
+        p = subprocess.run(command, input=os.environ["PROMPT"], env=environment(key, work), capture_output=True, text=True,
+                           errors="replace")
+    except OSError as exc:  # no such file, not executable: a traceback here would skip the login token's step
+        p = subprocess.CompletedProcess(command, 127, "", str(exc))
     msgs = messages(p.stdout.replace(key, "***"))
     if not last_result(msgs):
-        said = (p.stderr or p.stdout).replace(key, "***").strip()
+        # The output only when it holds no messages: those are the model's text, and a review that mentions a rate
+        # limit would read as a refused credential and be paid twice.
+        said = (p.stderr or ("" if msgs else p.stdout)).replace(key, "***").strip()
         print(f"Claude exited {p.returncode} without a result:")
-        for line in said.splitlines()[-10:]:
-            print("claude: " + line.replace("##[", "# ["))
+        print_error(said)
         msgs.append({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": said})
+    elif outcome(msgs) == "no-answer":
+        print(f"Claude exited {p.returncode} before any model answer:")
+        print_error("\n".join(failure_texts(msgs)))
     return msgs
 
 
@@ -170,8 +186,10 @@ def main() -> int:
     init = next((m for m in msgs if m.get("subtype") == "init"), {})
     print(f"Claude Code {init.get('claude_code_version')}, model {init.get('model')}")
     print(cost_line(msgs, name))
-    if outcome(msgs) == "refused":
-        print(f"{name} was refused (credit used up, usage limit or login): the next credential is tried.")
+    unsettled = {"refused": "was refused (credit used up, usage limit or login)",
+                 "no-answer": "got no answer from the model (Claude Code did not start, or its first request failed)"}
+    if why := unsettled.get(outcome(msgs)):
+        print(f"{name} {why}: the next credential is tried.")
         use_pr_configuration()
         return 0
     execution = Path(os.environ["RUNNER_TEMP"]) / f"claude-execution-{name}.json"
