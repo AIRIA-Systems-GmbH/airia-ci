@@ -32,11 +32,15 @@ name: AIRIA Python gate (shared)
 #       permissions: { contents: read, pull-requests: write, issues: write, actions: read, checks: read, statuses: write }
 #       uses: AIRIA-Systems-GmbH/airia-ci/.github/workflows/reusable-python-gate.yml@main
 #       secrets:
+#         ANTHROPIC_API_KEY_1: ${{ secrets.ANTHROPIC_API_KEY_1 }}
+#         ANTHROPIC_API_KEY_2: ${{ secrets.ANTHROPIC_API_KEY_2 }}
+#         ANTHROPIC_API_KEY_3: ${{ secrets.ANTHROPIC_API_KEY_3 }}
 #         CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 #         CLAUDE_CODE_OAUTH_TOKEN_FALLBACK: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}
 #
-# The review authenticates only with the OAuth tokens (airia-ci#143). ANTHROPIC_API_KEY is
-# declared so a caller that still passes it is accepted, and it is ignored: it is not forwarded.
+# Each is optional and forwarded to the review, which tries them in this order; its header says
+# why (WHICH CREDENTIAL, airia-ci#142). The caller decides which of its secrets fills which place.
+# ANTHROPIC_API_KEY without a number is accepted and unused: it is not forwarded.
 #
 # THE REQUIRED CHECKS are `ci / gate` and `ci / claude-review / claude-review`
 # (GitHub names a called job `<caller job> / <called job>`). `init.py protect`
@@ -345,7 +349,15 @@ on:
         type: string
         default: ""
     secrets:
-      # Accepted for compatibility and ignored: not forwarded to the review (airia-ci#143).
+      # Console API keys, tried first and in this order; the caller decides which of its
+      # secrets fills which place (airia-ci#142). Each is optional and an empty one is skipped.
+      ANTHROPIC_API_KEY_1:
+        required: false
+      ANTHROPIC_API_KEY_2:
+        required: false
+      ANTHROPIC_API_KEY_3:
+        required: false
+      # Accepted for compatibility and ignored: a key counts only in a numbered place.
       ANTHROPIC_API_KEY:
         required: false
       # Not required here, so a caller without it gets the review's titled No Claude credential error.
@@ -1138,5 +1150,8 @@ jobs:
       extra-deny: ${{ inputs.extra-deny }}
       extra-prompt: ${{ inputs.extra-prompt }}
     secrets:
+      ANTHROPIC_API_KEY_1: ${{ secrets.ANTHROPIC_API_KEY_1 }}
+      ANTHROPIC_API_KEY_2: ${{ secrets.ANTHROPIC_API_KEY_2 }}
+      ANTHROPIC_API_KEY_3: ${{ secrets.ANTHROPIC_API_KEY_3 }}
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       CLAUDE_CODE_OAUTH_TOKEN_FALLBACK: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}

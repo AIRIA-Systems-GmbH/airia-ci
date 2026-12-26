@@ -19,19 +19,26 @@ description: >-
   titled `Claude usage limit` with the reset time and a retry hint. The default
   mode never fails the job and never prints the model's text. A generic failure
   prints nothing. `mode: both` fails the job with one titled error when that run
-  hit a limit too.
+  hit a limit too. `mode: api-keys` runs the review itself, on up to three API keys.
 
 # Why: a usage limit made the @claude responder fail with the action's own opaque
 # error (airia-ci#103). The classifier is claude_limit.py beside this file, which
 # the automatic review (review-post) uses too. `decide` and `both` are the review's
 # one retry on an optional fallback token (airia-ci#139).
+#
+# `api-keys` (airia-ci#142): API credit can exclude runs of claude-code-action, so
+# claude_direct.py calls `claude -p` for the keys, in the caller's order. One step
+# per key: a step's environment holds one key at most, and the next step runs only
+# when the key before it was refused. It lives here because "was it the credential?"
+# is this action's question; a second classifier would drift from this one.
 
 inputs:
   execution-file:
-    description: The claude-code-action's execution_file output.
-    required: true
+    description: The claude-code-action's execution_file output. Every mode but `api-keys` needs it.
+    required: false
+    default: ""
   mode:
-    description: "`say` (default), `decide` (whether to retry), or `both` (both accounts at their limit)."
+    description: "`say` (default), `decide` (whether to retry), `both` (both accounts at their limit), or `api-keys`."
     required: false
     default: say
   fallback-token:
@@ -42,14 +49,66 @@ inputs:
     description: The primary run's reset phrase, used when mode is both.
     required: false
     default: ""
+  credential:
+    description: The NAME of the secret the run used, for its cost line (decide and both). Never the value.
+    required: false
+    default: ""
+  anthropic-api-key-1:
+    description: The first API key to try, used when mode is api-keys. Empty means skipped. Never printed.
+    required: false
+    default: ""
+  anthropic-api-key-2:
+    description: The second API key to try, used when mode is api-keys. Empty means skipped. Never printed.
+    required: false
+    default: ""
+  anthropic-api-key-3:
+    description: The third API key to try, used when mode is api-keys. Empty means skipped. Never printed.
+    required: false
+    default: ""
+  oauth:
+    description: "`true` when an OAuth token is left to try after the keys; otherwise api-keys fails when none answered."
+    required: false
+    default: "false"
+  prompt:
+    description: The review's prompt, used when mode is api-keys.
+    required: false
+    default: ""
+  settings:
+    description: The composed Claude settings file, used when mode is api-keys.
+    required: false
+    default: ""
+  claude-path:
+    description: The Claude Code executable; empty installs one. Used when mode is api-keys.
+    required: false
+    default: ""
+  model:
+    description: >-
+      The model of an API-key run. Named because the CLI's default depends on the
+      credential: Sonnet on an OAuth token, which is what the review runs on, but
+      Opus on an API key.
+    required: false
+    default: sonnet
+  github-token:
+    description: The job's token, for `gh` in the review. Used when mode is api-keys.
+    required: false
+    default: ""
 
 outputs:
   retry:
-    description: "`true` when the run hit a limit and a fallback token was passed."
+    description: "`true` when the run's credential was refused and a fallback token was passed."
     value: ${{ steps.decide.outputs.retry }}
   primary-reset:
     description: When the primary limit resets, or `no reset time`.
     value: ${{ steps.decide.outputs.primary-reset }}
+  settled:
+    description: "`true` when a key's run answered, or failed for a reason no other credential would cure."
+    value: ${{ steps.first.outputs.settled || steps.second.outputs.settled || steps.third.outputs.settled }}
+  execution-file:
+    description: That run's messages, in the form of claude-code-action's execution file.
+    value: ${{ steps.first.outputs.execution-file || steps.second.outputs.execution-file || steps.third.outputs.execution-file }}
+  claude-version:
+    description: The Claude Code version that run reported.
+    value: ${{ steps.first.outputs.claude-version || steps.second.outputs.claude-version || steps.third.outputs.claude-version }}
 
 runs:
   using: composite
@@ -68,6 +127,7 @@ runs:
       env:
         EXECUTION_FILE: ${{ inputs.execution-file }}
         FALLBACK_TOKEN: ${{ inputs.fallback-token }}
+        CREDENTIAL: ${{ inputs.credential }}
       run: python3 "$GITHUB_ACTION_PATH/claude_limit.py" decide
 
     - name: Report both usage limits
@@ -77,4 +137,70 @@ runs:
       env:
         EXECUTION_FILE: ${{ inputs.execution-file }}
         PRIMARY_RESET: ${{ inputs.primary-reset }}
+        CREDENTIAL: ${{ inputs.credential }}
       run: python3 "$GITHUB_ACTION_PATH/claude_limit.py" both
+
+    - name: Review with ANTHROPIC_API_KEY_1
+      id: first
+      if: >-
+        inputs.mode == 'api-keys' && inputs.anthropic-api-key-1 != ''
+      shell: bash
+      env:
+        CREDENTIAL: ANTHROPIC_API_KEY_1
+        API_KEY: ${{ inputs.anthropic-api-key-1 }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        PROMPT: ${{ inputs.prompt }}
+        SETTINGS: ${{ inputs.settings }}
+        CLAUDE_PATH: ${{ inputs.claude-path }}
+        MODEL: ${{ inputs.model }}
+        LD_PRELOAD: ""
+        BASH_ENV: ""
+      run: python3 -I "$GITHUB_ACTION_PATH/claude_direct.py"
+
+    - name: Review with ANTHROPIC_API_KEY_2
+      id: second
+      if: >-
+        inputs.mode == 'api-keys' && inputs.anthropic-api-key-2 != ''
+        && steps.first.outputs.settled != 'true'
+      shell: bash
+      env:
+        CREDENTIAL: ANTHROPIC_API_KEY_2
+        API_KEY: ${{ inputs.anthropic-api-key-2 }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        PROMPT: ${{ inputs.prompt }}
+        SETTINGS: ${{ inputs.settings }}
+        CLAUDE_PATH: ${{ inputs.claude-path }}
+        MODEL: ${{ inputs.model }}
+        LD_PRELOAD: ""
+        BASH_ENV: ""
+      run: python3 -I "$GITHUB_ACTION_PATH/claude_direct.py"
+
+    - name: Review with ANTHROPIC_API_KEY_3
+      id: third
+      if: >-
+        inputs.mode == 'api-keys' && inputs.anthropic-api-key-3 != ''
+        && steps.first.outputs.settled != 'true'
+        && steps.second.outputs.settled != 'true'
+      shell: bash
+      env:
+        CREDENTIAL: ANTHROPIC_API_KEY_3
+        API_KEY: ${{ inputs.anthropic-api-key-3 }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        PROMPT: ${{ inputs.prompt }}
+        SETTINGS: ${{ inputs.settings }}
+        CLAUDE_PATH: ${{ inputs.claude-path }}
+        MODEL: ${{ inputs.model }}
+        LD_PRELOAD: ""
+        BASH_ENV: ""
+      run: python3 -I "$GITHUB_ACTION_PATH/claude_direct.py"
+
+    - name: Require another credential when no key answered
+      if: >-
+        inputs.mode == 'api-keys' && inputs.oauth != 'true'
+        && steps.first.outputs.settled != 'true'
+        && steps.second.outputs.settled != 'true'
+        && steps.third.outputs.settled != 'true'
+      shell: bash
+      run: |
+        echo "::error title=No Claude credential answered::every API key passed was refused or could not be used (each attempt above says why), and no OAuth token is set to fall back on. Nothing was posted, so treat this PR as UNREVIEWED."
+        exit 1
