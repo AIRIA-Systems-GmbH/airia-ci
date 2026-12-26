@@ -102,7 +102,8 @@ class TheContract(unittest.TestCase):
         fallback = step(WORKFLOW, "Run Claude Code Review on the fallback token")["with"]
         self.assertEqual(primary["prompt"], SHARED_PROMPT)
         self.assertEqual(fallback["prompt"], SHARED_PROMPT)
-        self.assertEqual(primary["claude_code_oauth_token"], "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}")
+        self.assertEqual(primary["claude_code_oauth_token"],
+                         "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}")
         self.assertEqual(fallback["claude_code_oauth_token"], "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}")
         self.assertEqual({k: v for k, v in primary.items() if k != "claude_code_oauth_token"},
                          {k: v for k, v in fallback.items() if k != "claude_code_oauth_token"})
@@ -121,7 +122,9 @@ class TheContract(unittest.TestCase):
                          "always() && steps.once.outputs.review == 'true' && steps.claude-review.outcome != 'skipped'")
         self.assertEqual(decide["uses"], "AIRIA-Systems-GmbH/airia-ci/.github/actions/claude-limit@main")
         self.assertEqual(decide["with"], {"execution-file": "${{ steps.claude-review.outputs.execution_file }}",
-                                          "fallback-token": "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}",
+                                          "fallback-token": "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN && secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}",
+                                          "credential": "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' && 'CLAUDE_CODE_OAUTH_TOKEN'"
+                                                        " || 'CLAUDE_CODE_OAUTH_TOKEN_FALLBACK' }}",
                                           "mode": "decide"})
         self.assertNotIn("env", decide, "the token travels once, as the action's input")
 
@@ -130,10 +133,12 @@ class TheContract(unittest.TestCase):
         self.assertEqual(both["if"],
                          "always() && steps.fallback.outputs.retry == 'true' && steps.claude-review-fallback.outcome != 'skipped'")
         self.assertEqual(both["with"], {"execution-file": "${{ steps.claude-review-fallback.outputs.execution_file }}",
-                                        "primary-reset": "${{ steps.fallback.outputs.primary-reset }}", "mode": "both"})
+                                        "primary-reset": "${{ steps.fallback.outputs.primary-reset }}",
+                                        "credential": "CLAUDE_CODE_OAUTH_TOKEN_FALLBACK", "mode": "both"})
         post = step(WORKFLOW, "Post the review")
         self.assertEqual(post["with"]["execution-file"],
-                         "${{ steps.fallback.outputs.retry == 'true' && steps.claude-review-fallback.outputs.execution_file"
+                         "${{ steps.api-keys.outputs.settled == 'true' && steps.api-keys.outputs.execution-file"
+                         " || steps.fallback.outputs.retry == 'true' && steps.claude-review-fallback.outputs.execution_file"
                          " || steps.claude-review.outputs.execution_file }}")
         for clause in ("always()", "steps.once.outputs.review == 'true'", "steps.claude-review.outcome != 'skipped'",
                        "steps.both-limits.outcome != 'failure'"):
@@ -180,6 +185,14 @@ class Decide(unittest.TestCase):
         outputs = self.decide(limit_run("You've hit your limit · resets Nov 11 at 8am", resets_at=1794384000), TOKEN)
         self.assertEqual(outputs, {"retry": "true", "primary-reset": PRIMARY_RESET})
 
+    def test_a_refused_login_sets_retry_too_and_says_it_was_no_limit(self):
+        # Until airia-ci#142 a revoked primary token left the PR unreviewed although a good fallback was set.
+        for text in ("API Error: 401 Invalid authentication credentials", "Credit balance is too low"):
+            refused = [{"type": "result", "subtype": "success", "num_turns": 1, "is_error": True, "total_cost_usd": 0,
+                        "modelUsage": {}, "result": text}]
+            self.assertEqual(self.decide(refused, TOKEN), {"retry": "true", "primary-reset": claude_limit.NOT_A_LIMIT})
+            self.assertEqual(self.decide(refused, ""), {})
+
     def test_a_primary_limit_without_a_reset_time_records_no_reset_time(self):
         outputs = self.decide(limit_run("Claude usage limit reached. Please try again later."), TOKEN)
         self.assertEqual(outputs, {"retry": "true", "primary-reset": NO_RESET})
@@ -214,6 +227,13 @@ class BothLimits(unittest.TestCase):
         self.assertIn(f"Primary reset: {PRIMARY_RESET}.", p.stdout)
         self.assertIn(f"Fallback reset: {FALLBACK_WHEN}.", p.stdout)
         self.assertIn(claude_limit.TOKEN_OK, p.stdout)
+
+    def test_a_primary_that_was_refused_its_login_is_not_called_limited(self):
+        p = self.both(limit_run(f"ACCOUNT-PRIVATE hit your limit · resets {FALLBACK_WHEN}"), primary=claude_limit.NOT_A_LIMIT)
+        self.assertEqual(p.returncode, 1)
+        self.assertNotIn("Both accounts", p.stdout)
+        self.assertNotIn(claude_limit.TOKEN_OK, p.stdout, "the primary token did not authenticate")
+        self.assertIn(f"Fallback reset: {FALLBACK_WHEN}.", p.stdout)
 
     def test_a_missing_reset_time_is_named_no_reset_time(self):
         p = self.both(limit_run("Claude usage limit reached. Please try again later."), primary=None)
