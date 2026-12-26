@@ -31,7 +31,7 @@ from datetime import UTC, datetime
 LIMIT = re.compile(r"\b(?:usage|rate|5-hour|five-hour|session|weekly)[ _-]limit|\blimit reached\|\d{9,11}\b"
                    r"|hit your limit|\blimit (?:will )?resets?\b", re.IGNORECASE)
 # The credential's other refusals: no credit or budget left, or a login the API does not accept (401, 403). A 403 from a
-# proxy ("Request blocked before it reached Anthropic's API") is not one: another credential would meet it too.
+# proxy ("Request blocked before it reached Anthropic's API") is not one: it says nothing about the credential.
 REFUSED = re.compile(r"credit balance (?:is )?too low|spend limit|hit your [\w'\u2019 ]{1,40}limit"
                      r"|invalid (?:x-)?api[ -]key|invalid authentication credentials|failed to authenticate"
                      r"|\bAPI Error: 40[13]\b|oauth (?:token|session) (?:has )?(?:been )?(?:revoked|expired)|not logged in"
@@ -180,18 +180,35 @@ def limited(msgs: list) -> bool:
 
 
 def refused(msgs: list) -> bool:
-    """Did the run fail because of its credential, so that another one is worth trying? A run that failed for any
-    other reason, and a review that only writes about credit or a 401, is not run again."""
+    """Did the run fail because of its credential, so that another one is worth trying? A review that only writes
+    about credit or a 401 did not."""
     return limited(msgs) or ((bool(last_result(msgs).get("is_error")) or unpaid(msgs))
                              and any(REFUSED.search(t) for t in failure_texts(msgs)))
 
 
+def model_answered(msgs: list) -> bool:
+    """Did the run receive any answer from the model, so that running it again would pay for the work twice?
+
+    Any one sign counts, because a run that was killed has no result message. The CLI writes an API error into the
+    transcript as an assistant message too, flagged `error` or with the model `<synthetic>`: that is no answer.
+    """
+    result = last_result(msgs)
+    cost, turns = result.get("total_cost_usd"), result.get("num_turns")
+    return (bool(result.get("modelUsage")) or (isinstance(cost, (int, float)) and cost > 0)
+            or (isinstance(turns, int) and turns > 1)
+            or any(m.get("type") == "assistant" and not m.get("error")
+                   and (m.get("message") or {}).get("model") != "<synthetic>" for m in msgs))
+
+
 def outcome(msgs: list) -> str:
-    """`refused` (the credential), `answered` (a final message to post) or `failed` (anything else)."""
+    """`refused` (the credential), `answered` (a final message to post), `failed` (after the model had answered) or
+    `no-answer` (before it did: Claude Code could not start, or the first request failed)."""
     if refused(msgs):
         return "refused"
     result = last_result(msgs)
-    return "answered" if not result.get("is_error") and str(result.get("result") or "").strip() else "failed"
+    if not result.get("is_error") and str(result.get("result") or "").strip():
+        return "answered"
+    return "failed" if model_answered(msgs) else "no-answer"
 
 
 def cost_line(msgs: list, credential: str) -> str:

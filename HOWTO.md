@@ -181,7 +181,7 @@ Then it sets the `CLAUDE_CODE_OAUTH_TOKEN` secret (from that environment variabl
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 ```
 
-The next one is tried only when the credential was refused: its credit is used up, it reached a usage or spend limit, or its login was refused (401, 403). A review that failed for any other reason is not run again. If an account behind a key buys credit or reloads it automatically, its key is never refused for lack of credit and the reviews go on spending there: set a spend limit in the Console. `ANTHROPIC_API_KEY` without a number is accepted and unused, so a caller that already passes it pays nothing with it. `@claude` runs on `CLAUDE_CODE_OAUTH_TOKEN` alone.
+The next one is tried when the credential was refused: its credit is used up, it reached a usage or spend limit, or its login was refused (401, 403). After an API key it is also tried when the run ended before any model answer, for example because Claude Code could not start; the log shows the error. A review that failed for another reason after the model had answered is not run again, so it is never paid twice. If an account behind a key buys credit or reloads it automatically, its key is never refused for lack of credit and the reviews go on spending there: set a spend limit in the Console. `ANTHROPIC_API_KEY` without a number is accepted and unused, so a caller that already passes it pays nothing with it. `@claude` runs on `CLAUDE_CODE_OAUTH_TOKEN` alone.
 
 A key's run calls `claude -p` directly, because API credit can exclude runs of claude-code-action; the tokens' runs stay on that action. The direct run (`claude_direct.py` in the `claude-limit` action) has the same prompt, model family (`sonnet`, which is what the tokens' runs use), settings and posting. It uses a key only when a person with write access started the run and the checkout has the PR's base branch, whose Claude configuration (`.claude`, `.mcp.json`, `CLAUDE.md` and the like) replaces the PR's own for the run. Otherwise the log says *API key not used* and why, and the next credential is tried.
 
@@ -191,7 +191,7 @@ A key's run calls `claude -p` directly, because API credit can exclude runs of c
 claude-cost: month=2026-12 credential=ANTHROPIC_API_KEY_1 outcome=answered usd=0.601234 repo=owner/name run=1234567890
 ```
 
-`credential` is the place in the caller's list, never a value. `outcome` is `answered` (this credential wrote the review), `refused` (the next one was tried) or `failed`. `usd` is the run's `total_cost_usd`, or `unknown` when the run ended without one; for an OAuth token it is Claude Code's estimate and the subscription covers it. To add up: sum `usd` per `month` and `credential` over the lines of all runs.
+`credential` is the place in the caller's list, never a value. `outcome` is `answered` (this credential wrote the review), `refused` (the next one was tried), `no-answer` (the run ended before any model answer; after an API key the next one was tried) or `failed` (it ended without a review after the model had answered). `usd` is the run's `total_cost_usd`, or `unknown` when the run ended without one; for an OAuth token it is Claude Code's estimate and the subscription covers it. To add up: sum `usd` per `month` and `credential` over the lines of all runs.
 
 The script is fetched from `main` and writes `@main`. It commits nothing: commit the files on a branch and open a PR. That PR's own gate run is the first review.
 
@@ -620,6 +620,6 @@ Every `ci-vN` is frozen, so leaving one means moving to `@main`:
 - **The review job shows SKIPPED.** Its `if:` lacks `always()`: with a bare `needs:`, one red gate skips the review. The job `init.py` writes has it.
 - **A draft PR was never reviewed.** The gate workflow's `pull_request` types must include `ready_for_review`.
 - **No Claude credential.** The review was passed none of its credentials (see *Which credential* under [Wire a repository](#wire-a-repository)), or `@claude` was not passed `CLAUDE_CODE_OAUTH_TOKEN`: the repository has no such secret, or the caller does not pass it. `gh secret set CLAUDE_CODE_OAUTH_TOKEN -R <owner>/<repo>` is the usual fix. An `@claude` retry cannot help until then. `ANTHROPIC_API_KEY` without a number does not count: it is accepted and unused.
-- **No Claude credential answered.** The review was passed API keys only, and each was refused or could not be used; the log says why for each. Nothing was posted, so the PR is unreviewed. Pass `CLAUDE_CODE_OAUTH_TOKEN` as well.
+- **No Claude credential answered.** The review was passed API keys only, and each was refused, could not be used or got no answer from the model; the log says why for each. Nothing was posted, so the PR is unreviewed. Pass `CLAUDE_CODE_OAUTH_TOKEN` as well.
 - **The review says a gate was not run, or lists permission denials.** The command is outside the allowlist: add it to `extra-allow` on both callers.
 - **`@claude` does nothing.** The author lacks write access, or `claude.yml` is not on the default branch (comment events run the default branch's workflow).

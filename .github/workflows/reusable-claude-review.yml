@@ -44,7 +44,9 @@ name: Claude Code Review (shared)
 # decides which of its secrets fills ANTHROPIC_API_KEY_1, _2 and _3. API credit can exclude
 # runs of claude-code-action, so a key's attempt calls `claude -p` (claude_direct.py in the
 # claude-limit action). Then the OAuth tokens, on claude-code-action. The next one is tried
-# only when the credential was refused: credit used up, usage limit, or login (401/403). An
+# when the credential was refused (credit used up, usage limit, or login: 401/403) and, after
+# a key, also when its run ended before any model answer (Claude Code could not start). A run
+# that failed after a model answer is not repeated, so a review is never paid twice. An
 # empty one is skipped. ANTHROPIC_API_KEY without a number stays declared, so a caller that
 # passes it is accepted, and unused, so nobody starts paying with a key by a merge here; to
 # use it, a caller writes `ANTHROPIC_API_KEY_1: ${{ secrets.ANTHROPIC_API_KEY }}`.
@@ -596,7 +598,7 @@ jobs:
           extra-deny: ${{ inputs.extra-deny }}
 
       # First, the API keys (see WHICH CREDENTIAL above). `settled` means one of them
-      # answered, or failed for a reason no other credential would cure.
+      # answered, or failed after the model had answered; otherwise the OAuth run below starts.
       - name: Run Claude Code Review on the API keys
         id: api-keys
         if: steps.once.outputs.review == 'true' && steps.credential.outputs.api-keys == 'true'

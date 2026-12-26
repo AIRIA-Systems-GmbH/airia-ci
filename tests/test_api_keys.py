@@ -34,6 +34,7 @@ KEY = "sk-fake-MUST-NOT-LEAK-0123456789"
 WRITER = [r"^api repos/o/r/collaborators/dev/permission", {"json": {"permission": "write", "user": {"type": "User"}}}]
 INIT = {"type": "system", "subtype": "init", "model": "claude-sonnet-x", "claude_code_version": "2.1.999"}
 REVIEW = '## Review\n\nNothing to change.\n\n```airia-findings\n{"findings": []}\n```'
+ANSWER = {"type": "assistant", "message": {"model": "claude-sonnet-x", "content": [{"type": "text", "text": "The usage limit code reads well."}]}}
 COST = re.compile(r"^claude-cost: month=\d{4}-\d{2} credential=(\S+) outcome=(\S+) usd=(\S+) repo=(\S+) run=(\S+)$", re.MULTILINE)
 
 # Records how it was called, then answers with the lines the test left beside it.
@@ -155,8 +156,8 @@ class AReviewThatAnswers(Attempt):
             self.assertNotIn(gone, env)
         # Not the runner's own ~/.claude, which an earlier job on a persistent runner could have written.
         self.assertTrue(env["CLAUDE_CONFIG_DIR"].startswith(str(self.r.tmp)))
-        # Commands Claude runs (pytest over PR code) do not inherit the key; `gh` and the toolchain keep working.
-        self.assertEqual(env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], "1")
+        # "1" needs bubblewrap, without which Claude Code does not start; unset, a file in the checkout could decide it.
+        self.assertEqual(env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], "0")
         self.assertEqual((env["GH_TOKEN"], env["GITHUB_TOKEN"], env["UV_CACHE_DIR"]), ("gh-token", "gh-token", "/cache"))
 
     def test_the_prs_own_configuration_is_replaced_by_the_base_branchs(self):
@@ -212,15 +213,37 @@ class WhichFailureTriesTheNext(Attempt):
         self.assertTrue((self.repo / ".mcp.json").exists())
         self.assertEqual(self.git("status", "--porcelain"), "")
 
-    def test_a_review_that_failed_for_another_reason_is_settled_and_not_run_again(self):
+    def test_a_review_that_failed_after_a_model_answer_is_settled_and_not_paid_twice(self):
         for msgs in ([INIT, result("API Error: 500 overloaded", 0.2, turns=5)],
                      [INIT, {"type": "result", "subtype": "error_max_turns", "is_error": True, "num_turns": 40, "total_cost_usd": 1.5}],
-                     [INIT, result("API Error: Request blocked before it reached Anthropic's API (HTTP 403)")]):
+                     # Killed: no result message. Its text and events mention a limit, and still it was no refusal.
+                     [INIT, {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}}, ANSWER]):
             with self.subTest(msgs=msgs[-1]):
                 self.r.output.unlink(missing_ok=True)
                 p = self.attempt(msgs, code=1)
                 self.assertEqual(self.r.outputs()["settled"], "true")
                 self.assertEqual(COST.findall(p.stdout)[0][1], "failed")
+                self.assertNotIn("usage limit", p.stdout, "the model's text is never printed")
+
+    def test_a_run_that_ended_before_any_model_answer_is_not_settled(self):
+        blocked = "API Error: Request blocked before it reached Anthropic's API (HTTP 403)"
+        synthetic = {"type": "assistant", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": blocked}]}}
+        for msgs in ([INIT, result(blocked)], [INIT, synthetic, result(blocked)],
+                     [INIT, {"type": "assistant", "error": "server_error"}, result("API Error: 500 THE_KEY")]):
+            with self.subTest(msgs=msgs):
+                self.r.output.unlink(missing_ok=True)
+                p = self.attempt(msgs, code=1)
+                self.assertEqual(self.r.outputs(), {})
+                self.assertEqual(COST.findall(p.stdout)[0][:3], (KEYS[0], "no-answer", "0.000000"))
+                self.assertIn("claude: API Error: ", p.stdout, "the log says what went wrong")
+                self.assertEqual(self.git("status", "--porcelain"), "", "the next attempt finds the PR's own files")
+
+    def test_a_claude_that_cannot_be_executed_is_not_settled_and_does_not_fail_the_step(self):
+        # A traceback would fail the step, and the login token's step runs only while the job is green.
+        p = self.attempt([], CLAUDE_PATH=str(self.r.tmp / "gone"))
+        self.assertEqual(self.r.outputs(), {})
+        self.assertIn("claude: [Errno 2]", p.stdout)
+        self.assertEqual(COST.findall(p.stdout)[0][1:3], ("no-answer", "unknown"))
 
     def test_a_paid_review_that_writes_about_credit_and_401_is_an_answer(self):
         self.attempt(answered("Handles 'credit balance is too low' and API Error: 401 well.\n" + REVIEW))
@@ -230,11 +253,52 @@ class WhichFailureTriesTheNext(Attempt):
         self.attempt([], raw="", stderr="Invalid API key THE_KEY\n", code=1)
         self.assertNotIn("settled", self.r.outputs())
         p = self.attempt([], raw="not json\n[1]\n", stderr="error: unknown option\n::error::x\n", code=1)
-        self.assertEqual(self.r.outputs()["settled"], "true")
-        self.assertTrue(self.execution()[-1]["is_error"])
-        self.assertEqual(COST.findall(p.stdout)[0][1:3], ("failed", "unknown"))
+        self.assertNotIn("settled", self.r.outputs())
+        self.assertEqual(COST.findall(p.stdout)[0][1:3], ("no-answer", "unknown"))
         self.assertIn("claude: error: unknown option", p.stdout, "a broken call must be diagnosable")
         self.assertNotRegex(p.stdout, r"(?m)^::error::x", "and its text is no workflow command")
+
+
+def holds(condition, values):
+    """A step's `if`, evaluated: every `a.b.c` in it is looked up in `values`, and an unset one is empty."""
+    names = re.sub(r"\b[a-z][\w-]*(?:\.[\w-]+)+", lambda m: repr(values.get(m[0], "")), condition)
+    # eval is safe here: the text is this repository's own YAML, never input.
+    return eval(names.replace("&&", " and ").replace("||", " or "))
+
+
+class TheChain(Attempt):
+    """The shipped steps in their order, each run only when its own `if` holds, down to the login token's step."""
+
+    START_FAILURE = ("claude: Claude Code could not start: bubblewrap is required for subprocess env scrubbing and isolation. "
+                     "Install with: sudo apt-get install -y bubblewrap")
+
+    def chain(self, *replies):
+        """Give the keys these replies in turn; return the keys tried and whether the login token's step runs."""
+        values = {"inputs.mode": "api-keys", "inputs.oauth": "true", "steps.once.outputs.review": "true",
+                  **{f"inputs.{k.lower().replace('_', '-')}": "set" for k in KEYS[:len(replies)]}}
+        tried, settled = [], ""
+        for key, (msgs, stderr) in zip(KEYS, replies, strict=False):
+            s = step(ACTION, f"Review with {key}")
+            if holds(s["if"], values):
+                tried.append(key)
+                self.r.output.unlink(missing_ok=True)
+                p = self.attempt(msgs, code=int(bool(stderr)), stderr=stderr, CREDENTIAL=key)
+                self.assertEqual(COST.findall(p.stdout)[0][0], key, "every attempt has its cost line")
+                values[f"steps.{s['id']}.outputs.settled"] = self.r.outputs().get("settled", "")
+                settled = settled or self.r.outputs().get("settled", "")
+        self.assertFalse(holds(step(ACTION, NoneAnswered.STEP)["if"], values), "a login token is left")
+        values["steps.api-keys.outputs.settled"] = settled
+        return tried, holds(step(WORKFLOW, "Run Claude Code Review")["if"], values)
+
+    def test_a_start_failure_falls_through_to_the_second_key(self):
+        self.assertEqual(self.chain(([], self.START_FAILURE), (answered(), "")), ([KEYS[0], KEYS[1]], False))
+        self.assertEqual(self.execution(), answered())
+
+    def test_a_start_failure_on_every_key_falls_through_to_the_login_token(self):
+        self.assertEqual(self.chain(*[([], self.START_FAILURE)] * 3), (list(KEYS), True))
+
+    def test_a_failure_after_a_model_answer_reaches_neither(self):
+        self.assertEqual(self.chain(([INIT, ANSWER], "killed"), (answered(), "")), ([KEYS[0]], False))
 
 
 class WhenTheKeyIsNotUsedAtAll(Attempt):
@@ -387,7 +451,8 @@ class TheWorkflowsWiring(unittest.TestCase):
 class TheClassifier(unittest.TestCase):
     def test_every_outcome(self):
         for msgs, expected in ((answered(), "answered"), ([result("Credit balance is too low")], "refused"),
-                               ([result("", is_error=False, turns=3, cost=0.1)], "failed"), ([], "failed"),
+                               ([result("", is_error=False, turns=3, cost=0.1)], "failed"), ([], "no-answer"),
+                               ([INIT], "no-answer"), ([INIT, ANSWER], "failed"),
                                ([{"type": "assistant", "error": "billing_error"}, result("API Error")], "refused")):
             with self.subTest(expected=expected, msgs=msgs):
                 self.assertEqual(claude_limit.outcome(msgs), expected)

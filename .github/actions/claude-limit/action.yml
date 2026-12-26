@@ -29,8 +29,9 @@ description: >-
 # `api-keys` (airia-ci#142): API credit can exclude runs of claude-code-action, so
 # claude_direct.py calls `claude -p` for the keys, in the caller's order. One step
 # per key: a step's environment holds one key at most, and the next step runs only
-# when the key before it was refused. It lives here because "was it the credential?"
-# is this action's question; a second classifier would drift from this one.
+# when the key before it was refused, was not used, or got no answer from the model
+# (Claude Code did not start). It lives here because "was it the credential?" is this
+# action's question; a second classifier would drift from this one.
 
 inputs:
   execution-file:
@@ -101,7 +102,7 @@ outputs:
     description: When the primary limit resets, or `no reset time`.
     value: ${{ steps.decide.outputs.primary-reset }}
   settled:
-    description: "`true` when a key's run answered, or failed for a reason no other credential would cure."
+    description: "`true` when a key's run answered, or failed after the model had answered (a review is never paid twice)."
     value: ${{ steps.first.outputs.settled || steps.second.outputs.settled || steps.third.outputs.settled }}
   execution-file:
     description: That run's messages, in the form of claude-code-action's execution file.
@@ -202,5 +203,5 @@ runs:
         && steps.third.outputs.settled != 'true'
       shell: bash
       run: |
-        echo "::error title=No Claude credential answered::every API key passed was refused or could not be used (each attempt above says why), and no OAuth token is set to fall back on. Nothing was posted, so treat this PR as UNREVIEWED."
+        echo "::error title=No Claude credential answered::every API key passed was refused, could not be used or got no answer from the model (each attempt above says why), and no OAuth token is set to fall back on. Nothing was posted, so treat this PR as UNREVIEWED."
         exit 1
